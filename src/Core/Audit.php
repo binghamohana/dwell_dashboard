@@ -9,7 +9,7 @@ namespace Dwell\Core;
  */
 final class Audit
 {
-    public const REDACT = ['birth_month', 'birth_day', 'birth_year', 'notes', 'password_hash'];
+    public const REDACT = ['birth_month', 'birth_day', 'birth_year', 'notes', 'password_hash', 'ein'];
 
     public static function log(string $action, ?string $subjectType, ?int $subjectId, string $summary, ?array $details = null): void
     {

@@ -4,6 +4,7 @@
 //   php bin/admin.php create you@example.com "Your Name"     (asks for a password)
 //   php bin/admin.php password you@example.com                 (asks for a new password)
 //   php bin/admin.php disable someone@example.com
+//   php bin/admin.php entities someone@example.com view|edit|none   (business entities: executives and administrators)
 declare(strict_types=1);
 
 if (PHP_SAPI !== 'cli') {
@@ -11,6 +12,7 @@ if (PHP_SAPI !== 'cli') {
 }
 require dirname(__DIR__) . '/src/bootstrap.php';
 
+use Dwell\Core\Audit;
 use Dwell\Core\Auth;
 use Dwell\Core\Db;
 use Dwell\Core\Time;
@@ -63,8 +65,25 @@ try {
             $n = Db::run('UPDATE users SET is_active = 0, session_version = session_version + 1 WHERE email = ?', [$email])->rowCount();
             echo $n ? "Disabled $email.\n" : "No account with that email.\n";
             break;
+        case 'entities':
+            $grant = strtolower($argv[3] ?? '');
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL) || !in_array($grant, ['view', 'edit', 'none'], true)) {
+                throw new RuntimeException('Usage: php bin/admin.php entities you@example.com view|edit|none');
+            }
+            $u = Db::one('SELECT id, role, entity_access FROM users WHERE email = ?', [$email]);
+            if (!$u) {
+                throw new RuntimeException('No account with that email.');
+            }
+            if ($grant !== 'none' && !in_array($u['role'], ['system_admin', 'executive'], true)) {
+                throw new RuntimeException('Only executives and system administrators can be given business-entity access.');
+            }
+            Db::run('UPDATE users SET entity_access = ?, updated_at = ? WHERE id = ?', [$grant, Time::nowDb(), $u['id']]);
+            Audit::log('user_update', 'user', (int) $u['id'], "Business-entity access for $email set to $grant (server command)",
+                ['entity_access' => ['from' => $u['entity_access'], 'to' => $grant]]);
+            echo "Business-entity access for $email: $grant.\n";
+            break;
         default:
-            echo "Usage: php bin/admin.php list | create EMAIL \"NAME\" | password EMAIL | disable EMAIL\n";
+            echo "Usage: php bin/admin.php list | create EMAIL \"NAME\" | password EMAIL | disable EMAIL | entities EMAIL view|edit|none\n";
     }
 } catch (Throwable $e) {
     fwrite(STDERR, $e->getMessage() . "\n");

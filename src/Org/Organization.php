@@ -25,6 +25,9 @@ final class Organization
 
     private const EMPLOYEE_COLUMN = ['brands' => 'brand_id', 'entities' => 'entity_id', 'properties' => 'property_id', 'departments' => 'department_id'];
 
+    /** Audit-log subject type for each table (entries before this release used "entitie" and "propertie"). */
+    public const SUBJECT = ['brands' => 'brand', 'entities' => 'entity', 'properties' => 'property', 'departments' => 'department'];
+
     private static ?array $cache = null;
 
     public static function flush(): void
@@ -39,13 +42,19 @@ final class Organization
             $out = [];
             foreach (array_keys(self::KINDS) as $table) {
                 $col = self::EMPLOYEE_COLUMN[$table];
-                $rows = Db::all("SELECT t.*, (SELECT COUNT(*) FROM employees e WHERE e.$col = t.id AND e.status <> 'terminated') AS people
+                // Entities kept only as business records (added under Entities, nobody employed, current or former).
+                $extra = $table === 'entities' ? ", (t.kind = 'other' AND EXISTS (SELECT 1 FROM entity_profiles p WHERE p.entity_id = t.id)
+                    AND NOT EXISTS (SELECT 1 FROM employees x WHERE x.entity_id = t.id)) AS business_only" : '';
+                $rows = Db::all("SELECT t.*, (SELECT COUNT(*) FROM employees e WHERE e.$col = t.id AND e.status <> 'terminated') AS people$extra
                                  FROM $table t ORDER BY t.is_active DESC, t.sort, t.name");
                 foreach ($rows as &$r) {
                     $r['id'] = (int) $r['id'];
                     $r['is_active'] = (bool) $r['is_active'];
                     $r['people'] = (int) $r['people'];
                     $r['sort'] = (int) $r['sort'];
+                    if (array_key_exists('business_only', $r)) {
+                        $r['business_only'] = (bool) $r['business_only'];
+                    }
                     foreach (['brand_id', 'manager_id'] as $fk) {
                         if (array_key_exists($fk, $r)) {
                             $r[$fk] = $r[$fk] === null ? null : (int) $r[$fk];
@@ -141,11 +150,11 @@ final class Organization
         $data['updated_at'] = Time::nowDb();
         if ($id) {
             Db::update($table, $data, 'id = :id', ['id' => $id]);
-            Audit::log('org_update', rtrim($table, 's'), $id, self::KINDS[$table]['label'] . ' updated: ' . ($data['name'] ?? $before['name']), Audit::diff($before, $data));
+            Audit::log('org_update', self::SUBJECT[$table], $id, self::KINDS[$table]['label'] . ' updated: ' . ($data['name'] ?? $before['name']), Audit::diff($before, $data));
         } else {
             $data['created_at'] = Time::nowDb();
             $id = Db::insert($table, $data);
-            Audit::log('org_create', rtrim($table, 's'), $id, self::KINDS[$table]['label'] . ' added: ' . $data['name']);
+            Audit::log('org_create', self::SUBJECT[$table], $id, self::KINDS[$table]['label'] . ' added: ' . $data['name']);
         }
         self::flush();
         return $id;
@@ -166,13 +175,21 @@ final class Organization
             $used += (int) Db::value('SELECT COUNT(*) FROM entities WHERE brand_id = ?', [$id]) + (int) Db::value('SELECT COUNT(*) FROM properties WHERE brand_id = ?', [$id]);
         }
         if ($table === 'properties') {
-            $used += (int) Db::value('SELECT COUNT(*) FROM employee_properties WHERE property_id = ?', [$id]);
+            $used += (int) Db::value('SELECT COUNT(*) FROM employee_properties WHERE property_id = ?', [$id])
+                + (int) Db::value('SELECT COUNT(*) FROM entity_property_links WHERE property_id = ?', [$id]);
+        }
+        if ($table === 'entities') {
+            $used += (int) Db::value("SELECT COUNT(*) FROM user_scopes WHERE scope = 'entity' AND scope_id = ?", [$id]);
+            // Business records (Entities module) would be deleted with it, and this page can't show them.
+            if (\Dwell\Entities\Entities::hasRecords($id)) {
+                throw new AppError('This entity has business records (registrations, deadlines, ownership or review items) under Entities. Delete it there, or turn off “Active” instead.');
+            }
         }
         if ($used) {
             throw new AppError('This is still linked to people or other records. Turn off “Active” instead, so history is kept.');
         }
         Db::run("DELETE FROM $table WHERE id = ?", [$id]);
-        Audit::log('org_delete', rtrim($table, 's'), $id, self::KINDS[$table]['label'] . ' deleted: ' . $row['name']);
+        Audit::log('org_delete', self::SUBJECT[$table], $id, self::KINDS[$table]['label'] . ' deleted: ' . $row['name']);
         self::flush();
     }
 

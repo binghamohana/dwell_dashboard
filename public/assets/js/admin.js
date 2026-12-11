@@ -277,8 +277,8 @@
   // ================================================================== users & access
 
   var ROLE_HELP = {
-    system_admin: 'Everything: people records, imports, settings, email mode, users and the audit log.',
-    executive: 'Sees the whole organization (read-only) and can receive the organization-wide monthly report.',
+    system_admin: 'Everything: people records, imports, settings, email mode, users and the audit log. Business entities only with entity access below.',
+    executive: 'Sees the whole organization (read-only) and can receive the organization-wide monthly report. Business entities only with entity access below.',
     manager: 'Sees only the people they’re responsible for: their reporting line, properties they manage or are given below, and people they’re the celebration owner for.',
     employee: 'Future: the directory and org chart with basic details only (no dates).'
   };
@@ -301,7 +301,8 @@
         var scopes = u.scopes.filter(function (s) { return s.scope === 'property'; }).map(function (s) { var p = DC.byId(S.lists.properties, s.id); return p ? p.name : '#' + s.id; });
         return '<tr class="clickable' + (u.is_active ? '' : ' is-off') + '" data-id="' + u.id + '"><td><strong>' + esc(u.name) + '</strong><div class="sub">' + esc(u.email) + '</div></td>' +
           '<td>' + esc(u.role_label) + (scopes.length ? '<div class="sub">+ ' + esc(scopes.join(', ')) + '</div>' : '') +
-          (u.org_report ? '<div class="sub">Gets organization report</div>' : '') + (u.alerts ? '<div class="sub">Gets admin alerts</div>' : '') + '</td>' +
+          (u.org_report ? '<div class="sub">Gets organization report</div>' : '') + (u.alerts ? '<div class="sub">Gets admin alerts</div>' : '') +
+          (u.entity_access && u.entity_access !== 'none' ? '<div class="sub">Business entities: ' + (u.entity_access === 'edit' ? 'view and edit' : 'view') + '</div>' : '') + '</td>' +
           '<td class="hide-sm">' + (u.employee ? esc(u.employee.name) : '<span class="muted">—</span>') + '</td>' +
           '<td class="hide-sm nowrap">' + (u.last_login_at ? esc(DC.date.stamp(u.last_login_at, S.tz)) : (u.has_password || u.google_linked ? 'Never' : '<span class="badge warn">Invited</span>')) + '</td>' +
           '<td>' + (u.is_active ? '' : '<span class="badge outline">Disabled</span>') + '</td></tr>';
@@ -320,6 +321,9 @@
         '<div class="field js-scopes"><span class="field-label">Also sees everyone at</span><div class="check-grid">' + S.lists.properties.map(function (p) {
           return '<label class="check"><input type="checkbox" name="scope" value="' + p.id + '"' + (scopeIds.indexOf(p.id) !== -1 ? ' checked' : '') + '> ' + esc(p.name) + '</label>';
         }).join('') + '</div></div>' +
+        '<div class="field js-entity-access"><label>Business entities</label><select class="select" name="entity_access">' +
+          [['none', 'No access'], ['view', 'Can view (including EINs, which are logged)'], ['edit', 'Can view and edit, and import the entity workbook']].map(function (o) { return '<option value="' + o[0] + '"' + ((u.entity_access || 'none') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+          '</select><div class="field-hint">Legal details, registrations, filing deadlines and ownership. Only executives and system administrators can be given access.</div></div>' +
         '<div class="checks"><label class="check js-orgreport"><input type="checkbox" name="org_report"' + (u.org_report ? ' checked' : '') + '> Send them the organization-wide monthly report</label>' +
         '<label class="check js-alerts"><input type="checkbox" name="alerts"' + (u.alerts ? ' checked' : '') + '> Send them “no celebration owner” and delivery-failure alerts</label>' +
         '<label class="check"><input type="checkbox" name="is_active"' + (u.is_active ? ' checked' : '') + '> Can sign in</label></div>' +
@@ -330,6 +334,7 @@
         $f.find('.js-scopes').toggle(r === 'manager');
         $f.find('.js-orgreport').toggle(r === 'system_admin' || r === 'executive');
         $f.find('.js-alerts').toggle(r === 'system_admin');
+        $f.find('.js-entity-access').toggle(r === 'system_admin' || r === 'executive');
       }
       $f.on('change', '[name=role]', roleUi);
       roleUi();
@@ -346,6 +351,7 @@
           id: u.id, name: $f.find('[name=name]').val(), email: $f.find('[name=email]').val(), role: role, employee_id: $f.find('[name=employee_id]').val(),
           org_report: $f.find('[name=org_report]').is(':checked'), alerts: $f.find('[name=alerts]').is(':checked'), is_active: $f.find('[name=is_active]').is(':checked'),
           send_invite: $f.find('[name=send_invite]').is(':checked'),
+          entity_access: role === 'system_admin' || role === 'executive' ? $f.find('[name=entity_access]').val() : 'none',
           scopes: role === 'manager' ? $f.find('[name=scope]:checked').map(function () { return { scope: 'property', id: +this.value }; }).get() : []
         };
         DC.formErrors($f, null);

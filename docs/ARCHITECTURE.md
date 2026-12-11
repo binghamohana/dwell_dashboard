@@ -22,7 +22,7 @@ records, audit log and notification system.
 Administration (built)    sign-in, roles & scopes, users, settings, audit log, notifications, imports, health
 Organization (built)      companies (brands), legal entities, properties/offices, departments: shared by every module
 Employees (built)         records, directory, profiles, org chart, celebrations, celebration emails
-Entities (Phase 2)        builds on `entities` (legal details, ownership, documents)
+Entities (built)          legal details, registrations, filing deadlines, ownership, property links, review list
 Properties (Phase 3)      builds on `properties` (units, addresses, managers, vendors)
 Projects, Resources       new tables linked to the same records, users and permissions
 ```
@@ -65,6 +65,32 @@ Each shared record keeps the spellings seen in HR files ("also known as"), so `E
 Service years are calculated, never stored. Calendar dates are plain dates in the America/New_York
 time zone; timestamps are stored in UTC.
 
+**Business entity records** (the Entities module) hang off the same `entities` rows the employee side
+uses, so an employer of record and a holding LLC are one kind of record:
+
+```mermaid
+erDiagram
+  entities ||--o| entity_profiles : "legal details, EIN"
+  entities ||--o{ entity_registrations : "home state, other states, local licenses"
+  entities ||--o{ entity_obligations : "filings and payments"
+  entity_registrations |o--o{ entity_obligations : "for"
+  entities ||--o{ entity_relationships : "owned (child)"
+  entities |o--o{ entity_relationships : "owner (entity)"
+  entity_owners |o--o{ entity_relationships : "owner (person or outside party)"
+  entities ||--o{ entity_property_links : "owns / operates"
+  properties |o--o{ entity_property_links : ""
+  entities |o--o{ entity_reviews : "flags to review"
+```
+
+Each filing or payment (`entity_obligations`) keeps its own next due date, filing window, amount (and
+whether it was verified), the official file/pay and rule links, a reminder lead time (30 days unless
+changed) and an empty `calendar_event_id`, so calendar reminders can be added later without reshaping
+the data. *Mark done* records the date and rolls annual, quarterly and monthly items forward. Ownership
+links carry an optional percentage and a status (pending until someone confirms them); loops are
+refused. A property link holds the property's ID when the property is in Dwell Central, or its name
+until the property dashboard adds it. Entities kept only as business records (type "other", added under
+Entities, nobody employed) are left out of the organization lists of people without entity access.
+
 ## 4. Security and privacy
 
 This is a private personnel application. Controls:
@@ -83,7 +109,12 @@ This is a private personnel application. Controls:
   | Dashboard, calendar | ✓ | ✓ | ✓ (their people) | — |
   | Notification history | ✓ manage | ✓ view | — | — |
   | Edit, import, users, settings, audit | ✓ | — | — | — |
+  | Business entities | ✓ with entity access | ✓ with entity access | — | — |
 
+- **Business entities.** A separate grant (none, view, or view and edit) that only executives and system
+  administrators can hold; administrators need it too. EINs are masked everywhere: showing the full
+  number is a deliberate click that is written to the audit log, and EINs never appear in audit details
+  or import previews. The entity workbook is read and deleted within the same request.
 - **Sign-in.** Google Workspace sign-in when approved (OpenID Connect; restricted to Dwell's domain),
   otherwise email + password (bcrypt). Accounts exist only when an administrator creates them; knowing an
   email address grants nothing. Signed HttpOnly cookie scoped to `/dash/`, 7-day sessions; changing a
@@ -177,7 +208,29 @@ Dwell-owned Google Cloud project is added to `config.php`. Google Calendar is de
 until approved: the recommendation is a dedicated, Dwell-owned shared calendar written by a service
 account that can access only that calendar.
 
-## 9. Stages
+## 9. Business entities
+
+The **Entities** page (shown only to people with entity access) has four views:
+
+- **Map:** an ownership tree drawn like the org chart: people and outside owners on the left, then the
+  entities they own. An entity's largest owner places it; other owners are dotted lines. Card colors
+  show standing and deadlines (overdue or not in good standing, due within 30 days or needing
+  follow-up, in good standing, not verified, closed). Entities with no owner recorded, and closed ones,
+  wait in a *Not on the map* tray, so every entity stays one click away while its placement is pending.
+- **List**, **Due dates** (overdue, 30 and 90 days, 12 months, follow-up; grouped by month, with the
+  file/pay link) and **Review** (conflicts between the spreadsheet and the registries, and open
+  questions; resolving one keeps the decision and who made it).
+- **Profile** (click any entity): first the three answers (where it's registered and its standing in
+  each place, what's due next, and the links to file, pay or see the official record), then legal
+  details, registrations, filings, owners, what it owns, properties, review items and change history.
+
+**Entity workbook import** (Entities → Import workbook): sheets *Entities, Registrations, Deadlines,
+Ownership, Properties, Review*. Rows match existing records by name (and also-known-as spellings) and
+registrations also by number; blank cells never erase data; a filing already marked done in the app
+keeps its later due date; ownership loops are refused; nothing changes until the previewed plan is
+applied, and a plan that no longer matches is refused.
+
+## 10. Stages
 
 | Stage | Status |
 |---|---|
@@ -187,9 +240,10 @@ account that can access only that calendar.
 | 4. Celebrations dashboard: KPIs, calendar with filters, upcoming list with notification status, follow-through | Done |
 | 5. Notifications: monthly/advance/day-of/alerts, test mode, preview, history, retries | Done, in test mode until approved |
 | 6. Google Calendar | Designed; waiting for approval (Google Cloud project, service account, calendar owner) |
-| 7. Testing and deployment | 133 automated acceptance tests (PHP 8.1 and 8.3); deployment and admin guides; deploy to `/dash` once decisions are made |
+| 7. Testing and deployment | 161 automated acceptance tests (the 133 Phase 1 tests also on PHP 8.1 and 8.3; all 161 on PHP 8.4 with MySQL 8.4); deployment and admin guides; deploy to `/dash` once decisions are made |
+| 8. Business entities: ownership map, profiles, registrations, deadlines, review list, workbook import | Built and tested; the entity data loads through Entities → Import workbook. Calendar reminders follow once the dates are confirmed |
 
-## 10. Acceptance tests (brief §Acceptance → `tests/run.php`)
+## 11. Acceptance tests (brief §Acceptance → `tests/run.php`)
 
 | Brief requirement | Covered by |
 |---|---|
@@ -204,5 +258,10 @@ account that can access only that calendar.
 | Calendar sync without duplicates | Deferred with Stage 6 (stable event IDs designed in GOOGLE.md) |
 | Unauthorized URL/API access blocked | Every action as signed-out and as manager; ID-in-URL test; CSRF test |
 | Import cannot silently overwrite validated data | Verified-record protection, stale-plan hash, blank-cell tests |
+| Entity section restricted to authorized executives | "Business entities…": no grant refused, administrators need it too, other roles can't hold it, view can't edit, hidden from organization lists |
+| EINs protected | "EINs are masked in the overview", "Each look at an EIN is logged", "EINs never reach the audit log" |
+| Ownership easy to revise but consistent | "Ownership loops are refused", "An entity can’t own itself" |
+| Deadlines roll forward with reminders | "Marking an annual filing done moves it to next year", "The reminder date is 30 days before the due date" |
+| Entity workbook import is safe to repeat | "Applying without a matching preview is refused", "Importing the same workbook again changes nothing" |
 
 Run them with `DC_DB_NAME=dwell_test php tests/run.php` (a separate, disposable database).

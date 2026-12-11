@@ -178,6 +178,7 @@
     if (DC.can('celebrations.view')) items.push(['dashboard', 'Dashboard', 'home']);
     items.push(['org', 'Org chart', 'tree'], ['people', 'Directory', 'users']);
     if (DC.can('celebrations.view')) items.push(['celebrations', 'Celebrations', 'cal']);
+    if (DC.can('entities.view')) items.push(['entities', 'Entities', 'briefcase']);
     var admin = [];
     if (DC.can('people.edit')) admin.push(['admin/people', 'People records', 'user']);
     if (DC.can('import.run')) admin.push(['admin/import', 'Import', 'upload']);

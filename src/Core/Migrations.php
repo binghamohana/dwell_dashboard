@@ -24,6 +24,16 @@ final class Migrations
             $done[] = 'updated Dwell Communities to the official blue';
         }
         Db::run("INSERT IGNORE INTO settings (name, value) VALUES ('next_employee_number', '1')");
+        // Entities module: who may see business entities (the new tables come from schema.sql).
+        if (!self::hasColumn('users', 'entity_access')) {
+            Db::run("ALTER TABLE users ADD COLUMN entity_access ENUM('none','view','edit') NOT NULL DEFAULT 'none' AFTER alerts");
+            $done[] = 'added business-entity access to accounts (nobody has it until an administrator grants it)';
+        }
         return $done;
+    }
+
+    private static function hasColumn(string $table, string $column): bool
+    {
+        return (bool) Db::value('SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', [$table, $column]);
     }
 }

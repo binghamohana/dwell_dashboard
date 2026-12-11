@@ -10,6 +10,9 @@ namespace Dwell\Core;
  * - Executive leadership: the whole organization, read-only; organization-wide reports.
  * - Property manager / supervisor: only the people they are responsible for (see visibleIds()).
  * - Employee (future): the directory and org chart with basic fields only.
+ *
+ * Business entities are separate: only executives and system administrators who have been given
+ * entity access (Users & access → Business entities) can open them, whatever their role allows.
  */
 final class Access
 {
@@ -35,6 +38,8 @@ final class Access
      * users.manage         accounts and roles
      * settings.manage      settings
      * audit.view           audit log
+     * entities.view        business entities: map, profiles, registrations, deadlines (granted per person)
+     * entities.edit        add and change business entities, import the entity workbook (granted per person)
      */
     private const PERMISSIONS = [
         'system_admin' => ['*'],
@@ -43,6 +48,9 @@ final class Access
         'employee'     => ['people.view'],
     ];
 
+    /** Roles that can be given business-entity access. */
+    public const ENTITY_ROLES = ['system_admin', 'executive'];
+
     /** @var array<int, int[]|null> */
     private static array $visibleCache = [];
 
@@ -50,6 +58,14 @@ final class Access
     {
         if (!$user || empty($user['is_active'])) {
             return false;
+        }
+        // Checked before the administrator's "everything": entity access is a separate, per-person grant.
+        if (str_starts_with($permission, 'entities.')) {
+            if (!in_array($user['role'], self::ENTITY_ROLES, true)) {
+                return false;
+            }
+            $grant = $user['entity_access'] ?? 'none';
+            return $permission === 'entities.view' ? in_array($grant, ['view', 'edit'], true) : $grant === 'edit';
         }
         $perms = self::PERMISSIONS[$user['role']] ?? [];
         return in_array('*', $perms, true) || in_array($permission, $perms, true);
@@ -68,7 +84,8 @@ final class Access
     public static function permissions(array $user): array
     {
         $all = ['people.view', 'people.dates', 'people.all', 'people.edit', 'people.private', 'celebrations.view', 'celebrations.status',
-            'notifications.view', 'notifications.manage', 'import.run', 'org.manage', 'users.manage', 'settings.manage', 'audit.view'];
+            'notifications.view', 'notifications.manage', 'import.run', 'org.manage', 'users.manage', 'settings.manage', 'audit.view',
+            'entities.view', 'entities.edit'];
         return array_values(array_filter($all, static fn ($p) => self::can($user, $p)));
     }
 

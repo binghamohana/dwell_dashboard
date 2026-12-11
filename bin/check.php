@@ -41,6 +41,7 @@ try {
     $line(true, 'connected to ' . App::config('db.name'));
     $tables = Db::all('SHOW TABLES');
     $line(count($tables) >= 15, count($tables) . ' tables (run php bin/install.php if this is low)');
+    $line(Db::value("SHOW TABLES LIKE 'entity_reviews'") !== null, 'business entity tables (run php bin/install.php after updating)');
     $line((int) Db::value("SELECT COUNT(*) FROM users WHERE role = 'system_admin' AND is_active = 1") > 0, 'at least one active system administrator');
     echo '        ' . Db::value("SELECT COUNT(*) FROM employees WHERE status <> 'terminated'") . " current people on record\n";
 } catch (Throwable $e) {

@@ -21,6 +21,18 @@ of this repository because it contains personnel information).
 | A11 | **Employee role** (staff seeing the directory): when, and which fields | Role exists; no employee accounts created |
 | A12 | **Retention**: email history 2 years, unapplied import previews 30 days, backups 14 days | As listed |
 
+## Business entities
+
+| # | Decision or question | Until decided |
+|---|---|---|
+| E1 | **Who gets entity access** (Users & access → *Business entities*) | Nobody, administrators included |
+| E2 | **Ownership links**: confirm or correct each pending link. They come from the entity spreadsheet's Owner column; the older entity chart (PDF) still needs comparing | Dashed "not confirmed" lines on the map |
+| E3 | **Review list** (Entities → Review): conflicts between the spreadsheet and the state registries, licenses that show as expired, and missing details | Each item stays open until someone resolves it |
+| E4 | **Delaware and Arizona standing** can't be checked automatically (Delaware forbids automated lookups and charges for status; Arizona asks for a human check) | Marked "Not verified" |
+| E5 | **"Clairmont Inc"** (an employer on payroll) isn't in the entity spreadsheet: which registered entity is it? (see D6) | Kept as its own record |
+| E6 | **Calendar reminders** for filings (30 days before by default): which calendar, and who receives them | Due and reminder dates are stored; no calendar connection yet |
+| E7 | **More obligations**: federal returns, payroll filings, property taxes | Not tracked yet |
+
 ## Data questions (from the HR spreadsheet)
 
 | # | Question | Effect today |

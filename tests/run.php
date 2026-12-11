@@ -25,6 +25,8 @@ use Dwell\Core\Migrations;
 use Dwell\Core\Settings;
 use Dwell\Core\Time;
 use Dwell\Employees\Employees;
+use Dwell\Entities\Entities;
+use Dwell\Entities\EntityImport;
 use Dwell\Import\Importer;
 use Dwell\Import\SpreadsheetReader;
 use Dwell\Notifications\Notifier;
@@ -553,6 +555,83 @@ if (!$zip) {
     eq(owner_of($cody), $mia, 'The new supervisor becomes the celebration owner');
     $again = Importer::preview(upload($book));
     ok($again['org']['counts']['create'] === 0 && $again['org']['counts']['update'] === 0 && $again['summary']['create'] === 0 && $again['summary']['update'] === 0, 'Uploading the same workbook again changes nothing');
+}
+
+// ===================================================================== business entities
+section('Business entities: access, EINs, ownership, deadlines, workbook import');
+at('2026-12-11 10:00');
+$entNone = user('exec-none@test.dev', 'executive');
+$entView = user('exec-view@test.dev', 'executive', null, ['entity_access' => 'view']);
+$entEdit = user('exec-edit@test.dev', 'executive', null, ['entity_access' => 'edit']);
+throws(static fn () => Router::dispatch('entities.overview', 'GET', [], $entNone), 'Executives without entity access are refused', 403);
+throws(static fn () => Router::dispatch('entities.overview', 'GET', [], $admin), 'System administrators need entity access too', 403);
+throws(static fn () => Router::dispatch('entities.overview', 'GET', [], ['entity_access' => 'edit'] + $mgr), 'Only executives and administrators can hold entity access', 403);
+ok(is_array(Router::dispatch('entities.overview', 'GET', [], $entView)['entities']), 'Executives with view access can open Entities');
+throws(static fn () => Router::dispatch('entities.save', 'POST', ['name' => 'Nope LLC'], $entView), 'View access can’t change anything', 403);
+$hold = (int) Router::dispatch('entities.save', 'POST', ['name' => 'Test Holdings LLC', 'entity_type' => 'LLC', 'status' => 'active', 'formation_state' => 'Georgia', 'ein' => '12-3456789'], $entEdit)['id'];
+Entities::save(['id' => $hold, 'ein' => '98-7654321']);
+$row = array_values(array_filter(Router::dispatch('entities.overview', 'GET', [], $entView)['entities'], static fn ($e) => $e['id'] === $hold))[0] ?? [];
+ok(($row['ein_masked'] ?? null) === '••-•••4321' && !array_key_exists('ein', $row), 'EINs are masked in the overview');
+eq(Router::dispatch('entities.ein', 'POST', ['id' => $hold], $entView)['ein'], '98-7654321', 'The full EIN is shown on request');
+eq((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE action = 'entity_ein_view' AND subject_id = ?", [$hold]), 1, 'Each look at an EIN is logged');
+eq((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE details LIKE '%3456789%' OR details LIKE '%7654321%'"), 0, 'EINs never reach the audit log');
+$sub = (int) Entities::save(['name' => 'Test Sub LLC', 'status' => 'active']);
+Entities::saveRelationship(['child_id' => $sub, 'parent_entity_id' => $hold, 'percent' => '100', 'status' => 'confirmed']);
+throws(static fn () => Entities::saveRelationship(['child_id' => $hold, 'parent_entity_id' => $sub]), 'Ownership loops are refused');
+throws(static fn () => Entities::saveRelationship(['child_id' => $hold, 'parent_entity_id' => $hold]), 'An entity can’t own itself');
+$obl = (int) Entities::saveObligation(['entity_id' => $hold, 'title' => 'Georgia annual registration', 'kind' => 'annual_registration', 'frequency' => 'annual',
+    'next_due_date' => '2027-04-01', 'window_opens' => '2027-01-01', 'amount' => '60']);
+$done = Entities::markDone(['id' => $obl, 'done_on' => '2026-12-10']);
+ok($done['next_due_date'] === '2028-04-01' && $done['window_opens'] === '2028-01-01' && $done['last_done_on'] === '2026-12-10', 'Marking an annual filing done moves it to next year');
+eq($done['remind_on'], '2028-03-02', 'The reminder date is 30 days before the due date');
+throws(static fn () => Entities::markDone(['id' => $obl, 'done_on' => '2026-12-20']), 'A filing can’t be marked done in the future');
+$rev = (int) Router::dispatch('entities.review.save', 'POST', ['entity_id' => $hold, 'topic' => 'conflict', 'severity' => 'high', 'title' => 'Two file numbers'], $entEdit)['id'];
+Router::dispatch('entities.review.save', 'POST', ['id' => $rev, 'op' => 'resolve', 'resolution' => 'The registry number is right.'], $entEdit);
+$revRow = Db::one('SELECT status, resolution, resolved_by FROM entity_reviews WHERE id = ?', [$rev]);
+ok($revRow['status'] === 'resolved' && $revRow['resolution'] === 'The registry number is right.' && (int) $revRow['resolved_by'] === (int) $entEdit['id'], 'Review items can be resolved, with the decision and who made it');
+Router::dispatch('entities.review.save', 'POST', ['id' => $rev, 'op' => 'reopen'], $entEdit);
+eq(Db::value('SELECT status FROM entity_reviews WHERE id = ?', [$rev]), 'open', 'Resolved items can be reopened');
+throws(static fn () => Organization::delete('entities', $hold), 'Entities with business records can’t be deleted from the Organization page');
+ok(!in_array($hold, array_column(Router::dispatch('org.lists', 'GET', [], $mgr)['entities'], 'id'), true)
+    && in_array($hold, array_column(Router::dispatch('org.lists', 'GET', [], $entView)['entities'], 'id'), true), 'Entities kept only as business records are hidden from people without entity access');
+throws(static fn () => Router::dispatch('org.save', 'POST', ['table' => 'entities', 'record' => ['id' => $hold, 'name' => 'Renamed LLC']], $admin), 'The Organization page can’t reach them without entity access', 404);
+\Dwell\Core\Users::save($admin, ['id' => $entNone['id'], 'email' => 'exec-none@test.dev', 'name' => 'Exec-none', 'role' => 'executive', 'entity_access' => 'view']);
+eq(Db::value('SELECT entity_access FROM users WHERE id = ?', [$entNone['id']]), 'view', 'Administrators can grant entity access to an executive');
+\Dwell\Core\Users::save($admin, ['id' => $entNone['id'], 'email' => 'exec-none@test.dev', 'name' => 'Exec-none', 'role' => 'employee', 'entity_access' => 'edit']);
+eq(Db::value('SELECT entity_access FROM users WHERE id = ?', [$entNone['id']]), 'none', 'Other roles can’t hold entity access (it is removed with the role)');
+if ($zip) {
+    $wb = static fn () => make_xlsx([
+        'Entities' => [['Entity', 'Legal name', 'Entity type', 'Status', 'Formed in', 'Formation date', 'File number'],
+            ['Test Holdings LLC', 'Test Holdings, LLC', 'LLC', 'Active', 'Georgia', serial('2016-03-01'), '16000001'],
+            ['Riverside Ventures LLC', null, 'LLC', 'Active', 'Delaware', null, '5550001']],
+        'Registrations' => [['Entity', 'Type', 'Jurisdiction', 'File number', 'Status', 'Standing'],
+            ['Riverside Ventures LLC', 'Home state', 'Delaware', '5550001', 'Active', 'Not verified'],
+            ['Riverside Ventures LLC', 'Registered in another state', 'Georgia', '16000002', 'Active/Compliance', 'Good standing']],
+        'Deadlines' => [['Entity', 'Obligation', 'Type', 'Jurisdiction', 'Frequency', 'Next due date', 'Amount', 'File / pay link'],
+            ['Riverside Ventures LLC', 'Delaware annual tax', 'Annual tax', 'Delaware', 'Annual', serial('2027-06-01'), 400, 'https://corp.delaware.gov/paytaxes/']],
+        'Ownership' => [['Owner', 'Owner type', 'Owns', 'Percent', 'Status'],
+            ['Test Holdings LLC', 'Entity', 'Riverside Ventures LLC', 67, 'Pending'],
+            ['Jordan Example', 'Person', 'Riverside Ventures LLC', 33, 'Pending']],
+        'Review' => [['Entity', 'Topic', 'Severity', 'Issue'], ['Riverside Ventures LLC', 'Conflict', 'High', 'The file number differs between the sheet and the registry']],
+    ]);
+    $file = static fn (string $p): array => ['error' => UPLOAD_ERR_OK, 'tmp_name' => $p, 'name' => 'entities.xlsx', 'size' => filesize($p)];
+    $pv = EntityImport::preview($file($wb()));
+    $byKey = array_column($pv['sheets'], null, 'key');
+    ok($pv['ready'] && !$pv['errors'], 'The entity workbook is read and ready to apply');
+    eq([$byKey['entities']['create'] ?? null, $byKey['entities']['update'] ?? null], [1, 1], 'One new entity and one updated');
+    throws(static fn () => EntityImport::apply($file($wb()), 'stale'), 'Applying without a matching preview is refused', 409);
+    EntityImport::apply($file($wb()), $pv['hash']);
+    $river = (int) Organization::match('entities', 'Riverside Ventures LLC');
+    eq((int) Db::value('SELECT COUNT(*) FROM entity_registrations WHERE entity_id = ?', [$river]), 2, 'Registrations imported');
+    $due = Db::one('SELECT next_due_date, amount_cents FROM entity_obligations WHERE entity_id = ?', [$river]);
+    ok($due && $due['next_due_date'] === '2027-06-01' && (int) $due['amount_cents'] === 40000, 'Deadline imported with its due date and amount');
+    ok((int) Db::value('SELECT COUNT(*) FROM entity_relationships WHERE child_id = ?', [$river]) === 2
+        && (int) Db::value("SELECT COUNT(*) FROM entity_owners WHERE name = 'Jordan Example'") === 1, 'Ownership imported, with the new person as an owner');
+    $again = EntityImport::preview($file($wb()));
+    ok(!$again['ready'] && !$again['errors'] && array_sum(array_column($again['sheets'], 'create')) + array_sum(array_column($again['sheets'], 'update')) === 0,
+        'Importing the same workbook again changes nothing');
+} else {
+    echo "  (skipped: the entity workbook import needs the zip extension)\n";
 }
 
 echo "\n" . ($fail ? "FAILED: $fail failed, $pass passed\n" : "All $pass tests passed.\n");

@@ -189,7 +189,7 @@
         '<div class="field"><label>Work email</label><input class="input" type="email" name="work_email" value="' + esc(p.work_email || '') + '" maxlength="190"></div>' +
         '<div class="field"><label>Department</label><select class="select" name="department_id">' + DC.options(L.departments, p.department && p.department.id) + '</select></div>' +
         '<div class="field"><label>Primary property / office</label><select class="select" name="property_id">' + DC.options(activeProps, p.property && p.property.id) + '</select></div>' +
-        '<div class="field"><label>Legal entity (employer)</label><select class="select" name="entity_id">' + DC.options(L.entities, p.entity && p.entity.id) + '</select></div>' +
+        '<div class="field"><label>Legal entity (employer)</label><select class="select" name="entity_id">' + DC.options(L.entities.filter(function (x) { return !x.business_only || (p.entity && p.entity.id === x.id); }), p.entity && p.entity.id) + '</select></div>' +
         '<div class="field"><label>Company / brand</label><select class="select" name="brand_id">' + DC.options(L.brands, p.brand_id, 'From the legal entity') + '</select></div>' +
         '<div class="field"><label>Classification</label><select class="select" name="classification">' + DC.options(Object.keys(S.classifications).map(function (k) { return { id: k, name: S.classifications[k] }; }), p.classification) + '</select></div>' +
         '<div class="field"><label>Employee ID (HR) <span class="opt">(optional)</span></label><input class="input" name="hr_id" value="' + esc(p.hr_id || '') + '" maxlength="64"></div>' +

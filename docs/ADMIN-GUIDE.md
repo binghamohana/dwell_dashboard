@@ -71,12 +71,34 @@ audit log consistent, and direct edits bypass all of them.
 Access is checked on the server for every request. Changing someone's role or email, or disabling them,
 signs them out everywhere.
 
+**Business entities** are a separate grant: nobody has it until you give it, administrators included.
+Open the person in Users & access and set *Business entities* to *Can view* or *Can view and edit*
+(only executives and system administrators can be given it). From the server:
+`sudo -u www-data php bin/admin.php entities someone@yourdomain.com view` (or `edit`, or `none`).
+
 **Adding a user:** Users & access → Add user → name, email, role, linked record. Tick *Email them an
 invitation* (or copy the link and send it yourself). Invitations work for 7 days; password-reset links
 for 24 hours. With Google sign-in on, people can simply sign in with Google.
 
 **Alerts:** tick *Send them "no celebration owner" and delivery-failure alerts* for the administrators who
 should handle those (if nobody is ticked, every system administrator gets them).
+
+## Business entities
+
+The **Entities** page answers three questions about any entity: where it's registered, what's due next,
+and where to go to take care of it.
+
+| I want to… | Do this |
+|---|---|
+| Load or refresh the entity records | **Entities → Import workbook**, choose the entity workbook, read the preview, **Apply changes**. Safe to repeat: matching rows are updated, blank cells never erase anything, and a filing you've marked done keeps its newer date |
+| See how everything fits together | **Map**. Drag to move, scroll to zoom; the side buttons fit, expand or collapse. Dashed lines aren't confirmed yet; dotted lines are additional owners. *People and outside owners* and *Closed entities* switch those on or off |
+| Place an entity that has no owner yet | It's in *Not on the map*. Open it → **Owned by → Add owner**: another entity, or a person or outside party, with the share and role if known. **Confirm** once it's verified |
+| Record that a filing was done | **Due dates** or the profile → **Mark done**. Yearly, quarterly and monthly filings move to their next date |
+| Change a due date, fee or link | Profile → the filing's pencil button |
+| Work through the open questions | **Review** → read the next step → fix the record → **Resolve** with a short note (the note and your name are kept) |
+| See an EIN | Profile → **Show** next to the masked number. Each look is recorded in the audit log |
+
+The entity workbook contains EINs. Keep it off shared drives and email, and out of the code repository.
 
 ## Celebration emails
 

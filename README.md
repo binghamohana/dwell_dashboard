@@ -1,12 +1,13 @@
 # Dwell Central
 
-The Dwell Communities team portal: **Phase 1, Employees.** A private personnel application that keeps
+The Dwell Communities internal portal. **Phase 1, Employees:** a private personnel application that keeps
 an accurate picture of the team (who works where, who reports to whom) and makes sure every birthday and
-work anniversary is remembered by the right person.
+work anniversary is remembered by the right person. **Phase 2, Business entities:** every company and
+LLC, how they own one another, where each is registered and what's due next, for authorized executives.
 
 Built on Dwell's existing Ubuntu LAMP server (PHP, MySQL, jQuery, PHPMailer) at
-`https://www.58dwell.com/dash/`, as the foundation for the later modules (Entities, Properties,
-Projects, Resources).
+`https://www.58dwell.com/dash/`, as the foundation for the later modules (Properties, Projects,
+Resources).
 
 ## What's included
 
@@ -19,6 +20,15 @@ Projects, Resources).
 - **Directory** and **profiles:** photo, title, property, department, company, supervisor, reports,
   birthday (month and day only), hire date and years of service, who celebrates them.
 - **Celebrations calendar:** month grid or list with filters; mark celebrations planned or done.
+
+**For executives and administrators given entity access**
+- **Entities:** an interactive ownership map (companies, LLCs, people and outside owners; entities
+  waiting for an owner stay in a side tray), a searchable list, a due-dates view and a review list of
+  conflicts and open questions. Each profile answers three questions first: where the entity is
+  registered, what's due next, and where to go to file or pay. Owners, registrations, filings and
+  property links can be added or revised in place.
+- **Entity workbook import:** every change is previewed before it's applied, and re-importing is safe.
+  EINs are masked, and every look at one is logged.
 
 **For administrators**
 - **People records:** add, edit, deactivate; fix data issues; mark records verified against HR.
@@ -47,7 +57,7 @@ Projects, Resources).
 
 PHP 8.1+ (pdo_mysql, mbstring, simplexml, openssl; zip for .xlsx, gd for photos, curl for Google
 sign-in, intl recommended), MySQL 5.7+/8 or MariaDB 10.3+, Apache, cron. Tested on PHP 8.1 and 8.3 with
-MariaDB 10.11.
+MariaDB 10.11, and on PHP 8.4 with MySQL 8.4.
 
 ## Project layout
 
@@ -63,6 +73,7 @@ src/
   Celebrations/    date rules, events, dashboard figures
   Notifications/   daily check, monthly/advance/day-of emails, alerts, previews
   Import/          .xlsx/.csv reader and import with preview/approval
+  Entities/        business entities: profiles, registrations, deadlines, ownership, review, workbook import
   Api/Router.php   the API: actions, methods, permissions
 lib/PHPMailer/     PHPMailer 6.12 (bundled)
 config/            config.sample.php → config.php (not in Git)
@@ -83,4 +94,5 @@ php -S localhost:8090 -t public
 DC_DB_NAME=dwell_test php tests/run.php            # needs a separate *test* database
 ```
 
-No personnel data belongs in this repository: spreadsheets are ignored by Git, and demo data is fictional.
+No personnel or entity data belongs in this repository (the entity workbook holds EINs): spreadsheets
+are ignored by Git, and demo data is fictional.

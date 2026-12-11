@@ -135,6 +135,167 @@ CREATE TABLE IF NOT EXISTS employee_properties (
   CONSTRAINT fk_ep_property FOREIGN KEY (property_id) REFERENCES properties (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------------------------------------------------------------- business entities
+-- The Entities module: legal details, registrations, filing deadlines and ownership for each record in
+-- `entities`. Only executives and administrators given entity access (users.entity_access) can see it.
+-- Legal details live here rather than on `entities`, so the shared organization lists never carry them.
+
+CREATE TABLE IF NOT EXISTS entity_profiles (
+  entity_id          INT UNSIGNED NOT NULL PRIMARY KEY,
+  entity_type        VARCHAR(60)  NULL,          -- LLC, Corporation, Nonprofit corporation, Trust
+  status             ENUM('active','inactive','closed','unknown') NOT NULL DEFAULT 'unknown',
+  formation_state    VARCHAR(40)  NULL,
+  formation_date     DATE NULL,
+  file_number        VARCHAR(60)  NULL,          -- file or control number in the state of formation
+  ein                VARCHAR(20)  NULL,          -- shown masked; the full number is shown on request and logged
+  ein_note           VARCHAR(190) NULL,
+  federal_start      DATE NULL,
+  dba                VARCHAR(255) NULL,
+  sic                VARCHAR(60)  NULL,
+  naics              VARCHAR(120) NULL,
+  principal_address  VARCHAR(255) NULL,
+  mailing_address    VARCHAR(255) NULL,
+  notes              TEXT NULL,
+  updated_at         DATETIME NOT NULL,
+  CONSTRAINT fk_eprof_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Where each entity is registered: its home state, other states, local licenses, tax and payroll accounts.
+CREATE TABLE IF NOT EXISTS entity_registrations (
+  id                  INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  entity_id           INT UNSIGNED NOT NULL,
+  kind                ENUM('home','foreign','license','account','other') NOT NULL DEFAULT 'home',
+  jurisdiction        VARCHAR(80)  NOT NULL,      -- Georgia, Delaware, City of Atlanta, Cobb County
+  agency              VARCHAR(120) NULL,
+  file_number         VARCHAR(60)  NULL,
+  registered_on       DATE NULL,
+  status              VARCHAR(80)  NULL,          -- the registry's own wording, e.g. Active/Compliance
+  standing            ENUM('good','attention','bad','closed','unknown') NOT NULL DEFAULT 'unknown',
+  status_checked_on   DATE NULL,
+  status_source       VARCHAR(190) NULL,
+  registered_agent    VARCHAR(190) NULL,
+  agent_address       VARCHAR(255) NULL,
+  last_annual_filing  VARCHAR(20)  NULL,
+  expires_on          DATE NULL,
+  record_url          VARCHAR(500) NULL,          -- the official record, or the registry's search page
+  lookup_hint         VARCHAR(190) NULL,          -- what to search for there
+  handled_by          VARCHAR(120) NULL,
+  dba                 VARCHAR(190) NULL,
+  address             VARCHAR(255) NULL,
+  notes               TEXT NULL,
+  created_at          DATETIME NOT NULL,
+  updated_at          DATETIME NOT NULL,
+  KEY ix_ereg_entity (entity_id),
+  CONSTRAINT fk_ereg_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Recurring filings and payments, each with its own due date: reminders go out reminder_days before
+-- next_due_date, and calendar_event_id is kept once a calendar is connected (not built yet).
+CREATE TABLE IF NOT EXISTS entity_obligations (
+  id                 INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  entity_id          INT UNSIGNED NOT NULL,
+  registration_id    INT UNSIGNED NULL,
+  title              VARCHAR(160) NOT NULL,
+  kind               ENUM('annual_registration','annual_report','franchise_tax','annual_tax','license_renewal','agent_fee','other') NOT NULL DEFAULT 'other',
+  jurisdiction       VARCHAR(80)  NULL,
+  frequency          ENUM('annual','quarterly','monthly','one_time','other') NOT NULL DEFAULT 'annual',
+  due_rule           VARCHAR(500) NULL,
+  next_due_date      DATE NULL,
+  window_opens       DATE NULL,
+  amount_cents       INT UNSIGNED NULL,
+  amount_note        VARCHAR(255) NULL,
+  amount_verified    TINYINT(1)   NOT NULL DEFAULT 0,
+  file_url           VARCHAR(500) NULL,          -- where to file, renew or pay
+  info_url           VARCHAR(500) NULL,          -- the official rule
+  verified_on        DATE NULL,
+  handled_by         VARCHAR(120) NULL,
+  follow_up          TINYINT(1)   NOT NULL DEFAULT 0,
+  follow_up_note     VARCHAR(500) NULL,
+  reminder_days      SMALLINT UNSIGNED NOT NULL DEFAULT 30,
+  calendar_event_id  VARCHAR(190) NULL,
+  last_done_on       DATE NULL,
+  last_done_note     VARCHAR(255) NULL,
+  is_active          TINYINT(1)   NOT NULL DEFAULT 1,
+  notes              TEXT NULL,
+  created_at         DATETIME NOT NULL,
+  updated_at         DATETIME NOT NULL,
+  KEY ix_eobl_entity (entity_id),
+  KEY ix_eobl_due (is_active, next_due_date),
+  CONSTRAINT fk_eobl_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT fk_eobl_registration FOREIGN KEY (registration_id) REFERENCES entity_registrations (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- People and outside parties (trusts, partners) that own entities but aren't entities here.
+CREATE TABLE IF NOT EXISTS entity_owners (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name        VARCHAR(160) NOT NULL,
+  kind        ENUM('person','other') NOT NULL DEFAULT 'person',
+  notes       TEXT NULL,
+  created_at  DATETIME NOT NULL,
+  updated_at  DATETIME NOT NULL,
+  UNIQUE KEY uq_eown_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Who owns each entity: another entity or an owner above, with the share when known.
+-- Exactly one of parent_entity_id and parent_owner_id is set.
+CREATE TABLE IF NOT EXISTS entity_relationships (
+  id                INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  child_id          INT UNSIGNED NOT NULL,
+  parent_entity_id  INT UNSIGNED NULL,
+  parent_owner_id   INT UNSIGNED NULL,
+  percent           DECIMAL(6,3) NULL,
+  role              VARCHAR(80)  NULL,          -- Member, Manager, Shareholder
+  status            ENUM('confirmed','pending') NOT NULL DEFAULT 'pending',
+  source            VARCHAR(190) NULL,
+  note              VARCHAR(500) NULL,
+  created_at        DATETIME NOT NULL,
+  updated_at        DATETIME NOT NULL,
+  UNIQUE KEY uq_erel_entity (child_id, parent_entity_id),
+  UNIQUE KEY uq_erel_owner (child_id, parent_owner_id),
+  CONSTRAINT fk_erel_child FOREIGN KEY (child_id) REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT fk_erel_parent FOREIGN KEY (parent_entity_id) REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT fk_erel_owner FOREIGN KEY (parent_owner_id) REFERENCES entity_owners (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Properties each entity owns or operates. property_name keeps the name (or the address, until there is
+-- a property record), so a link survives until the Properties module adds the record.
+CREATE TABLE IF NOT EXISTS entity_property_links (
+  id             INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  entity_id      INT UNSIGNED NOT NULL,
+  property_id    INT UNSIGNED NULL,
+  property_name  VARCHAR(190) NOT NULL,
+  role           ENUM('owns','operates','manages','other') NOT NULL DEFAULT 'owns',
+  status         ENUM('confirmed','pending') NOT NULL DEFAULT 'pending',
+  note           VARCHAR(500) NULL,
+  created_at     DATETIME NOT NULL,
+  updated_at     DATETIME NOT NULL,
+  KEY ix_eplink_entity (entity_id),
+  CONSTRAINT fk_eplink_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT fk_eplink_property FOREIGN KEY (property_id) REFERENCES properties (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Conflicts and open questions to review. The fingerprint stops an import adding the same item twice.
+CREATE TABLE IF NOT EXISTS entity_reviews (
+  id           INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  entity_id    INT UNSIGNED NULL,          -- NULL for items about the whole list
+  topic        ENUM('conflict','relationship','registration','deadline','missing','other') NOT NULL DEFAULT 'other',
+  severity     ENUM('high','medium','low') NOT NULL DEFAULT 'medium',
+  title        VARCHAR(255) NOT NULL,
+  detail       TEXT NULL,
+  suggestion   VARCHAR(500) NULL,
+  source       VARCHAR(255) NULL,
+  status       ENUM('open','resolved') NOT NULL DEFAULT 'open',
+  resolution   VARCHAR(500) NULL,
+  resolved_by  INT UNSIGNED NULL,
+  resolved_at  DATETIME NULL,
+  fingerprint  CHAR(40) NOT NULL,
+  created_at   DATETIME NOT NULL,
+  updated_at   DATETIME NOT NULL,
+  UNIQUE KEY uq_erev_fingerprint (fingerprint),
+  KEY ix_erev_entity (entity_id),
+  CONSTRAINT fk_erev_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ---------------------------------------------------------------- people who sign in
 
 CREATE TABLE IF NOT EXISTS users (
@@ -147,6 +308,7 @@ CREATE TABLE IF NOT EXISTS users (
   google_sub       VARCHAR(64)  NULL,
   org_report       TINYINT(1)   NOT NULL DEFAULT 0,  -- receives the organization-wide monthly report
   alerts           TINYINT(1)   NOT NULL DEFAULT 0,  -- receives "no celebration owner" and delivery-failure alerts
+  entity_access    ENUM('none','view','edit') NOT NULL DEFAULT 'none',  -- business entities (executives and administrators only)
   is_active        TINYINT(1)   NOT NULL DEFAULT 1,
   session_version  INT UNSIGNED NOT NULL DEFAULT 1,
   last_login_at    DATETIME NULL,

@@ -26,7 +26,7 @@ final class Page
             'logo'        => self::asset('assets/img/logo.svg'),
         ];
         $scripts = ['assets/vendor/jquery-3.7.1.min.js', 'assets/vendor/d3-7.9.0.min.js', 'assets/js/common.js', 'assets/js/app.js',
-            'assets/js/dashboard.js', 'assets/js/people.js', 'assets/js/orgchart.js', 'assets/js/celebrations.js', 'assets/js/admin.js', 'assets/js/import.js'];
+            'assets/js/dashboard.js', 'assets/js/people.js', 'assets/js/orgchart.js', 'assets/js/celebrations.js', 'assets/js/admin.js', 'assets/js/import.js', 'assets/js/entities.js'];
         ?>
 <!doctype html>
 <html lang="en">

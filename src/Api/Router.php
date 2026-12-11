@@ -17,6 +17,8 @@ use Dwell\Core\Time;
 use Dwell\Core\Users;
 use Dwell\Core\Util;
 use Dwell\Employees\Employees;
+use Dwell\Entities\Entities;
+use Dwell\Entities\EntityImport;
 use Dwell\Employees\Photos;
 use Dwell\Import\Importer;
 use Dwell\Jobs;
@@ -102,14 +104,56 @@ final class Router
 
             // ---- organization
             'org.lists'        => ['GET', 'auth', static fn ($in, $user) => self::orgLists($user)],
-            'org.save'         => ['POST', 'org.manage', static function ($in) {
-                $id = Organization::save((string) ($in['table'] ?? ''), (array) ($in['record'] ?? []));
-                return ['ok' => true, 'id' => $id, 'lists' => Organization::all()];
+            'org.save'         => ['POST', 'org.manage', static function ($in, $user) {
+                $record = (array) ($in['record'] ?? []);
+                self::guardBusinessOnly($user, (string) ($in['table'] ?? ''), (int) ($record['id'] ?? 0));
+                $id = Organization::save((string) ($in['table'] ?? ''), $record);
+                return ['ok' => true, 'id' => $id, 'lists' => self::orgLists($user)];
             }],
-            'org.delete'       => ['POST', 'org.manage', static function ($in) {
+            'org.delete'       => ['POST', 'org.manage', static function ($in, $user) {
+                self::guardBusinessOnly($user, (string) ($in['table'] ?? ''), (int) ($in['id'] ?? 0));
                 Organization::delete((string) ($in['table'] ?? ''), (int) ($in['id'] ?? 0));
-                return ['ok' => true, 'lists' => Organization::all()];
+                return ['ok' => true, 'lists' => self::orgLists($user)];
             }],
+
+            // ---- business entities: executives and administrators given entity access only (Access::can)
+            'entities.overview'            => ['GET', 'entities.view', static fn ($in, $user) => Entities::overview($user)],
+            'entities.ein'                 => ['POST', 'entities.view', static fn ($in) => ['ein' => Entities::ein((int) ($in['id'] ?? 0))]],
+            'entities.history'             => ['GET', 'entities.view', static fn ($in) => ['entries' => Entities::history((int) ($in['id'] ?? 0))]],
+            'entities.save'                => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::save($in)]],
+            'entities.delete'              => ['POST', 'entities.edit', static function ($in) {
+                Entities::delete((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
+            'entities.registration.save'   => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::saveRegistration($in)]],
+            'entities.registration.delete' => ['POST', 'entities.edit', static function ($in) {
+                Entities::deleteRegistration((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
+            'entities.obligation.save'     => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::saveObligation($in)]],
+            'entities.obligation.delete'   => ['POST', 'entities.edit', static function ($in) {
+                Entities::deleteObligation((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
+            'entities.obligation.done'     => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'obligation' => Entities::markDone($in)]],
+            'entities.relationship.save'   => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::saveRelationship($in)]],
+            'entities.relationship.delete' => ['POST', 'entities.edit', static function ($in) {
+                Entities::deleteRelationship((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
+            'entities.owner.save'          => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::saveOwner($in)]],
+            'entities.owner.delete'        => ['POST', 'entities.edit', static function ($in) {
+                Entities::deleteOwner((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
+            'entities.property.save'       => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::savePropertyLink($in)]],
+            'entities.property.delete'     => ['POST', 'entities.edit', static function ($in) {
+                Entities::deletePropertyLink((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
+            'entities.review.save'         => ['POST', 'entities.edit', static fn ($in, $user) => ['ok' => true, 'id' => Entities::saveReview($user, $in)]],
+            'entities.import.preview'      => ['POST', 'entities.edit', static fn () => ['preview' => EntityImport::preview($_FILES['file'] ?? [])]],
+            'entities.import.apply'        => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'result' => EntityImport::apply($_FILES['file'] ?? [], (string) ($in['hash'] ?? ''))]],
 
             // ---- celebrations & dashboard
             'dashboard'        => ['GET', 'celebrations.view', [self::class, 'dashboard']],
@@ -278,6 +322,10 @@ final class Router
     public static function orgLists(array $user): array
     {
         $all = Organization::all();
+        if (!Access::can($user, 'entities.view')) {
+            // Entities kept only as business records (nobody employed) belong to the restricted Entities module.
+            $all['entities'] = array_values(array_filter($all['entities'], static fn ($e) => empty($e['business_only'])));
+        }
         if (Access::can($user, 'org.manage')) {
             return $all;
         }
@@ -285,10 +333,23 @@ final class Router
         $slim = static fn ($rows, $keys) => array_map(static fn ($r) => array_intersect_key($r, array_flip($keys)), array_values(array_filter($rows, static fn ($r) => $r['is_active'])));
         return [
             'brands'      => $slim($all['brands'], ['id', 'name', 'color']),
-            'entities'    => $slim($all['entities'], ['id', 'name', 'kind', 'brand_id']),
+            'entities'    => $slim($all['entities'], ['id', 'name', 'kind', 'brand_id', 'business_only']),
             'properties'  => $slim($all['properties'], ['id', 'name', 'short_name', 'kind', 'brand_id']),
             'departments' => $slim($all['departments'], ['id', 'name']),
         ];
+    }
+
+    /** Organization pages can't reach entities that only the Entities module shows, without entity access. */
+    private static function guardBusinessOnly(array $user, string $table, int $id): void
+    {
+        if ($table !== 'entities' || !$id || Access::can($user, 'entities.view')) {
+            return;
+        }
+        foreach (Organization::all()['entities'] as $e) {
+            if ($e['id'] === $id && !empty($e['business_only'])) {
+                throw AppError::notFound();
+            }
+        }
     }
 
     public static function dashboard(array $in, array $user): array

@@ -21,6 +21,7 @@ final class Users
             'employee'      => $emp ? ['id' => (int) $emp['id'], 'name' => Employees::displayName($emp)] : null,
             'org_report'    => (bool) $u['org_report'],
             'alerts'        => (bool) $u['alerts'],
+            'entity_access' => in_array($u['role'], Access::ENTITY_ROLES, true) ? ($u['entity_access'] ?? 'none') : 'none',
             'is_active'     => (bool) $u['is_active'],
             'has_password'  => !empty($u['password_hash']),
             'google_linked' => !empty($u['google_sub']),
@@ -71,15 +72,22 @@ final class Users
         if ($before && (int) $before['id'] === (int) $actor['id'] && ($role !== 'system_admin' || !$active)) {
             throw new AppError('You can’t remove your own administrator access. Ask another administrator.', 400, 'role');
         }
+        // Business entities: a separate grant, only for executives and administrators. Kept as it was
+        // when the form doesn't send it; removed whenever the role can't have it.
+        $entityAccess = (string) ($in['entity_access'] ?? ($before['entity_access'] ?? 'none'));
+        if (!in_array($entityAccess, ['none', 'view', 'edit'], true) || !in_array($role, Access::ENTITY_ROLES, true)) {
+            $entityAccess = 'none';
+        }
         $data = [
-            'email'       => $email,
-            'name'        => $name,
-            'role'        => $role,
-            'employee_id' => $employeeId,
-            'org_report'  => !empty($in['org_report']) && in_array($role, ['system_admin', 'executive'], true) ? 1 : 0,
-            'alerts'      => !empty($in['alerts']) && $role === 'system_admin' ? 1 : 0,
-            'is_active'   => $active,
-            'updated_at'  => Time::nowDb(),
+            'email'         => $email,
+            'name'          => $name,
+            'role'          => $role,
+            'employee_id'   => $employeeId,
+            'org_report'    => !empty($in['org_report']) && in_array($role, ['system_admin', 'executive'], true) ? 1 : 0,
+            'alerts'        => !empty($in['alerts']) && $role === 'system_admin' ? 1 : 0,
+            'entity_access' => $entityAccess,
+            'is_active'     => $active,
+            'updated_at'    => Time::nowDb(),
         ];
         Db::transaction(static function () use (&$id, $before, $data, $in) {
             if ($before) {
