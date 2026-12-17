@@ -24,9 +24,12 @@ Resources).
 **For executives and administrators given entity access**
 - **Entities:** an interactive ownership map (companies, LLCs, people and outside owners; entities
   waiting for an owner stay in a side tray), a searchable list, a due-dates view and a review list of
-  conflicts and open questions. Each profile answers three questions first: where the entity is
-  registered, what's due next, and where to go to file or pay. Owners, registrations, filings and
-  property links can be added or revised in place.
+  conflicts and open questions. Each profile answers four questions first: where the entity is
+  registered, what's due next, where to go to file or pay, and how to renew it. Owners, registrations,
+  filings and property links can be added or revised in place.
+- **How to renew:** one guide per agency and kind of filing: what to have ready, the steps, what to watch
+  for, who to ask and where to sign in, next to each entity's own numbers, ready to copy. A checklist for
+  every renewal lists the next 12 months in order.
 - **Entity workbook import:** every change is previewed before it's applied, and re-importing is safe.
   EINs are masked, and every look at one is logged.
 

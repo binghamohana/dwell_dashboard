@@ -29,6 +29,16 @@ final class Migrations
             Db::run("ALTER TABLE users ADD COLUMN entity_access ENUM('none','view','edit') NOT NULL DEFAULT 'none' AFTER alerts");
             $done[] = 'added business-entity access to accounts (nobody has it until an administrator grants it)';
         }
+        // How to renew: each filing can point to a guide (the entity_guides table comes from schema.sql).
+        if (!self::hasColumn('entity_obligations', 'guide_id')) {
+            Db::run('ALTER TABLE entity_obligations ADD COLUMN guide_id INT UNSIGNED NULL AFTER registration_id, ADD KEY ix_eobl_guide (guide_id),
+                ADD CONSTRAINT fk_eobl_guide FOREIGN KEY (guide_id) REFERENCES entity_guides (id) ON DELETE SET NULL');
+            $done[] = 'added renewal guides to filings (load them with Entities → Import workbook)';
+        }
+        if (!self::hasColumn('entity_registrations', 'account_number')) {
+            Db::run('ALTER TABLE entity_registrations ADD COLUMN account_number VARCHAR(60) NULL AFTER file_number');
+            $done[] = 'added account numbers to registrations';
+        }
         return $done;
     }
 

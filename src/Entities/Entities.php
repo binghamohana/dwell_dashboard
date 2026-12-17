@@ -12,8 +12,8 @@ use Dwell\Core\Util;
 use Dwell\Org\Organization;
 
 /**
- * Business entities: legal details, registrations, recurring filings, ownership and property links for
- * the records in `entities`. Only executives and administrators given entity access reach any of this
+ * Business entities: legal details, registrations, recurring filings and how to renew them, ownership and
+ * property links for the records in `entities`. Only executives and administrators given entity access reach any of this
  * (Access::can, checked by the router before every action).
  *
  * The screen loads everything at once (overview) and draws the map, list, due dates and review list
@@ -42,7 +42,8 @@ final class Entities
         'principal_address' => 'text:255', 'mailing_address' => 'text:255', 'notes' => 'note:5000',
     ];
     public const REGISTRATION_SPEC = [
-        'kind' => 'enum:REG_KINDS', 'jurisdiction' => 'text:80', 'agency' => 'text:120', 'file_number' => 'text:60', 'registered_on' => 'date',
+        'kind' => 'enum:REG_KINDS', 'jurisdiction' => 'text:80', 'agency' => 'text:120', 'file_number' => 'text:60', 'account_number' => 'text:60',
+        'registered_on' => 'date',
         'status' => 'text:80', 'standing' => 'enum:STANDINGS', 'status_checked_on' => 'date', 'status_source' => 'text:190',
         'registered_agent' => 'text:190', 'agent_address' => 'text:255', 'last_annual_filing' => 'text:20', 'expires_on' => 'date',
         'record_url' => 'url', 'lookup_hint' => 'text:190', 'handled_by' => 'text:120', 'dba' => 'text:190', 'address' => 'text:255', 'notes' => 'note:5000',
@@ -52,6 +53,11 @@ final class Entities
         'next_due_date' => 'date', 'window_opens' => 'date', 'amount' => 'money', 'amount_note' => 'text:255', 'amount_verified' => 'bool',
         'file_url' => 'url', 'info_url' => 'url', 'verified_on' => 'date', 'handled_by' => 'text:120', 'follow_up' => 'bool', 'follow_up_note' => 'note:500',
         'reminder_days' => 'int:0:365:30', 'last_done_on' => 'date', 'last_done_note' => 'text:255', 'is_active' => 'bool', 'notes' => 'note:5000',
+    ];
+    /** How to renew, shared by every entity with that filing. have_ready, steps and watch_out: one item per line. */
+    public const GUIDE_SPEC = [
+        'title' => 'text:160', 'jurisdiction' => 'text:80', 'summary' => 'note:500', 'portal_name' => 'text:120', 'portal_url' => 'url', 'sign_in' => 'note:500',
+        'have_ready' => 'note:5000', 'steps' => 'note:8000', 'watch_out' => 'note:5000', 'contact' => 'note:1000', 'source' => 'note:500', 'checked_on' => 'date',
     ];
     public const RELATIONSHIP_SPEC = ['percent' => 'percent', 'role' => 'text:80', 'status' => 'enum:LINK_STATUSES', 'source' => 'text:190', 'note' => 'note:500'];
     public const PROPERTY_SPEC = ['role' => 'enum:PROPERTY_ROLES', 'status' => 'enum:LINK_STATUSES', 'note' => 'note:500'];
@@ -107,6 +113,13 @@ final class Entities
         }
         unset($o);
 
+        $guides = Db::all('SELECT * FROM entity_guides ORDER BY title');
+        foreach ($guides as &$g) {
+            $g['id'] = (int) $g['id'];
+            unset($g['created_at']);
+        }
+        unset($g);
+
         $owners = array_map(static fn ($w) => ['id' => (int) $w['id']] + $w, Db::all('SELECT id, name, kind, notes FROM entity_owners ORDER BY name'));
 
         $relationships = Db::all('SELECT id, child_id, parent_entity_id, parent_owner_id, percent, role, status, source, note, updated_at FROM entity_relationships ORDER BY id');
@@ -143,6 +156,7 @@ final class Entities
             'entities'       => $entities,
             'registrations'  => $registrations,
             'obligations'    => $obligations,
+            'guides'         => $guides,
             'owners'         => $owners,
             'relationships'  => $relationships,
             'property_links' => $links,
@@ -158,7 +172,9 @@ final class Entities
         foreach (['id', 'entity_id', 'reminder_days'] as $k) {
             $o[$k] = (int) $o[$k];
         }
-        $o['registration_id'] = $o['registration_id'] === null ? null : (int) $o['registration_id'];
+        foreach (['registration_id', 'guide_id'] as $k) {
+            $o[$k] = $o[$k] === null ? null : (int) $o[$k];
+        }
         foreach (['amount_verified', 'follow_up', 'is_active'] as $k) {
             $o[$k] = (bool) $o[$k];
         }
@@ -349,6 +365,13 @@ final class Entities
                 }
                 $data['registration_id'] = $rid;
             }
+            if (array_key_exists('guide_id', $in)) {
+                $gid = Util::intOrNull($in['guide_id']);
+                if ($gid && !Db::value('SELECT id FROM entity_guides WHERE id = ?', [$gid])) {
+                    throw new AppError('Pick a guide from the list.', 400, 'guide_id');
+                }
+                $data['guide_id'] = $gid;
+            }
         }, static fn (array $row) => $row['title']);
     }
 
@@ -402,6 +425,63 @@ final class Entities
         $m = (($m - 1) % 12) + 1;
         $last = (int) (new \DateTimeImmutable(sprintf('%04d-%02d-01', $y, $m)))->format('t');
         return sprintf('%04d-%02d-%02d', $y, $m, min($d, $last));
+    }
+
+    // ---------------------------------------------------------------- how to renew
+
+    /** Add or change a renewal guide. Filings point to it (saveObligation, or the workbook's Guide column). */
+    public static function saveGuide(array $in): int
+    {
+        $id = Util::intOrNull($in['id'] ?? null);
+        $before = $id ? Db::one('SELECT * FROM entity_guides WHERE id = ?', [$id]) : null;
+        if ($id && !$before) {
+            throw AppError::notFound();
+        }
+        $data = self::normalize(self::GUIDE_SPEC, $in);
+        $title = array_key_exists('title', $data) ? $data['title'] : ($before['title'] ?? null);
+        if ($title === null) {
+            throw new AppError('Please name the guide.', 400, 'title');
+        }
+        foreach (Db::all('SELECT title FROM entity_guides WHERE id <> ?', [$id ?? 0]) as $g) {
+            if (Organization::key($g['title']) === Organization::key($title)) {
+                throw new AppError('There is already a guide with that name.', 400, 'title');
+            }
+        }
+        foreach ($data as $field => $v) {
+            if (self::looksLikePassword($v)) {
+                throw new AppError('That looks like a password. Name the password-manager item instead: everyone with entity access can read guides.', 400, $field);
+            }
+        }
+        $now = Time::nowDb();
+        if ($before) {
+            Db::update('entity_guides', $data + ['updated_at' => $now], 'id = :id', ['id' => $id]);
+            $changes = self::diff($before, $data);
+            if ($changes) {
+                Audit::log('entity_guide_update', 'entity_guide', $id, 'Renewal guide updated: ' . $title, $changes);
+            }
+        } else {
+            $id = Db::insert('entity_guides', $data + ['created_at' => $now, 'updated_at' => $now]);
+            Audit::log('entity_guide_create', 'entity_guide', $id, 'Renewal guide added: ' . $title);
+        }
+        return (int) $id;
+    }
+
+    /** The filings that used the guide are kept, without one. */
+    public static function deleteGuide(int $id): void
+    {
+        $row = Db::one('SELECT * FROM entity_guides WHERE id = ?', [$id]);
+        if (!$row) {
+            throw AppError::notFound();
+        }
+        $used = (int) Db::value('SELECT COUNT(*) FROM entity_obligations WHERE guide_id = ?', [$id]);
+        Db::run('DELETE FROM entity_guides WHERE id = ?', [$id]);
+        Audit::log('entity_guide_delete', 'entity_guide', $id, 'Renewal guide deleted: ' . $row['title'] . ($used ? " ($used filings used it)" : ''));
+    }
+
+    /** "Password: hunter2", but not "Password: in 1Password" or "reset the password if it fails". */
+    public static function looksLikePassword(mixed $v): bool
+    {
+        return is_string($v) && preg_match('/\b(?:passwords?|passcode|pwd|pw|security (?:question|answer)s?)\s*[:=]\s*(?!.*1\s?password)\S/iu', $v) === 1;
     }
 
     // ---------------------------------------------------------------- ownership

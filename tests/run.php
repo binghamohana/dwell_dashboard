@@ -634,5 +634,71 @@ if ($zip) {
     echo "  (skipped: the entity workbook import needs the zip extension)\n";
 }
 
+// ===================================================================== how to renew
+section('Business entities: how to renew each filing');
+throws(static fn () => Router::dispatch('entities.guide.save', 'POST', ['title' => 'Nope'], $entView), 'View access can’t add a renewal guide', 403);
+$guide = (int) Router::dispatch('entities.guide.save', 'POST', ['title' => 'Georgia annual registration', 'jurisdiction' => 'Georgia', 'portal_name' => 'eCorp',
+    'portal_url' => 'https://ecorp.sos.ga.gov/oneClickAR', 'sign_in' => "Not needed for One Click.\nPassword: in 1Password, item “State filings”", 'steps' => "Search the control number\nPay"], $entEdit)['id'];
+$shown = static fn (string $list, int $id): array => array_column(Router::dispatch('entities.overview', 'GET', [], $entView)[$list], null, 'id')[$id] ?? [];
+eq($shown('guides', $guide)['steps'] ?? null, "Search the control number\nPay", 'People with view access see the steps');
+throws(static fn () => Entities::saveGuide(['title' => 'georgia  Annual registration']), 'Two guides can’t share a name');
+throws(static fn () => Entities::saveGuide(['title' => 'Bad link', 'portal_url' => 'javascript:alert(1)']), 'A guide’s link must be a web address');
+foreach (['Password: Hunter22', "user ops\npw = Hunter22", "Password:\nHunter22", 'Security answer: Fluffy'] as $secret) {
+    throws(static fn () => Entities::saveGuide(['id' => $guide, 'sign_in' => $secret]), 'Refused in a guide: “' . str_replace(["\n", 'Hunter22', 'Fluffy'], [' / ', '…', '…'], $secret) . '”');
+}
+ok(!Entities::looksLikePassword('Password: see 1Password') && !Entities::looksLikePassword('Reset the password if it fails; then call.'), 'Naming 1Password, or just mentioning a password, is fine');
+Entities::saveObligation(['id' => $obl, 'guide_id' => $guide]);
+eq($shown('obligations', $obl)['guide_id'] ?? null, $guide, 'A filing points to its guide');
+Entities::saveObligation(['id' => $obl, 'notes' => 'Filed together with the others']);
+eq($shown('obligations', $obl)['guide_id'] ?? null, $guide, 'Other changes to the filing keep it');
+throws(static fn () => Entities::saveObligation(['id' => $obl, 'guide_id' => 99999]), 'A filing can’t point to a guide that doesn’t exist');
+$lic = (int) Entities::saveRegistration(['entity_id' => $hold, 'kind' => 'license', 'jurisdiction' => 'City of Marietta', 'file_number' => '10001', 'account_number' => '9900001']);
+eq($shown('registrations', $lic)['account_number'] ?? null, '9900001', 'A license keeps its account number beside its license number');
+if ($zip) {
+    // A short workbook (only a few columns) must read cleanly: a PHP warning here fails the test.
+    set_error_handler(static function (int $no, string $msg, string $file, int $line): bool {
+        throw new \ErrorException($msg, 0, $no, $file, $line);
+    });
+    $short = static fn (string $steps = "Search the control number\nCheck the details\nPay") => make_xlsx([
+        'Guides' => [['Guide', 'Jurisdiction', 'In short', 'Where to start', 'Start link', 'Sign in', 'Have ready', 'Steps', 'Watch out for', 'Questions', 'Source', 'Checked on'],
+            ['Georgia annual registration', 'Georgia', 'One form for every entity', null, null, 'Password: Hunter22', null, $steps, null, '404-555-0100', "https://example.gov/a\nhttps://example.gov/b", serial('2026-12-10')],
+            ['Delaware annual tax', 'Delaware', 'Pay online', 'State of Delaware', 'https://corp.delaware.gov/paytaxes/', null, 'File number', 'Pay', null, null, null, null]],
+        'Registrations' => [['Entity', 'Type', 'Jurisdiction', 'File number', 'Account number'], ['Test Holdings LLC', 'Local license', 'City of Marietta', '10001', '9900002']],
+        'Deadlines' => [['Entity', 'Obligation', 'Guide', 'File / pay link'],
+            ['Riverside Ventures LLC', 'Delaware annual tax', 'Delaware Annual Tax', 'https://corp.delaware.gov/paytaxes/'],
+            ['Test Holdings LLC', 'Georgia annual registration', 'No such guide', null]],
+        'Review' => [['Issue'], ['Which city mails the renewal forms?']],
+    ]);
+    $pv = EntityImport::preview($file($short()));
+    $byKey = array_column($pv['sheets'], null, 'key');
+    eq([$byKey['guides']['create'], $byKey['guides']['update'], $byKey['registrations']['update'], $byKey['deadlines']['update']], [1, 1, 1, 1], 'Guides, account numbers and links are read from a short workbook');
+    $notes = implode("\n", $pv['warnings']);
+    ok(str_contains($notes, 'looks like it has a password') && !str_contains((string) json_encode($pv), 'Hunter22'), 'A password in the workbook is left out, and never shown in the preview');
+    ok(str_contains($notes, 'no guide named “No such guide”'), 'A guide name that doesn’t exist is pointed out');
+    EntityImport::apply($file($short()), $pv['hash']);
+    $row = Db::one("SELECT o.*, g.title AS guide FROM entity_obligations o JOIN entity_guides g ON g.id = o.guide_id WHERE o.entity_id = ? AND o.title = 'Delaware annual tax'", [$river]);
+    ok($row && $row['guide'] === 'Delaware annual tax' && $row['next_due_date'] === '2027-06-01' && (int) $row['amount_cents'] === 40000, 'A new guide is linked, and the filing keeps its date and amount');
+    $g = Db::one('SELECT * FROM entity_guides WHERE id = ?', [$guide]);
+    ok($g['steps'] === "Search the control number\nCheck the details\nPay" && $g['portal_name'] === 'eCorp' && str_contains($g['sign_in'], '1Password') && $g['source'] === "https://example.gov/a\nhttps://example.gov/b",
+        'An existing guide is updated; blank cells erase nothing');
+    eq((int) Db::value('SELECT guide_id FROM entity_obligations WHERE id = ?', [$obl]), $guide, 'An unknown guide name leaves the filing’s guide alone');
+    eq(Db::value('SELECT account_number FROM entity_registrations WHERE id = ?', [$lic]), '9900002', 'The account number is filled in on the right license');
+    $again = EntityImport::preview($file($short()));
+    ok(!$again['ready'] && array_sum(array_column($again['sheets'], 'create')) + array_sum(array_column($again['sheets'], 'update')) === 0, 'Importing the guides again changes nothing');
+    restore_error_handler();
+}
+eq((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE details LIKE '%Hunter22%' OR summary LIKE '%Hunter22%'"), 0, 'No password reached the audit log');
+Router::dispatch('entities.guide.delete', 'POST', ['id' => $guide], $entEdit);
+ok(($o = $shown('obligations', $obl)) && $o['guide_id'] === null && $o['next_due_date'] === '2028-04-01', 'Deleting a guide keeps the filings that used it');
+
+// An older database (before renewal guides) gets the new columns, and keeps its records.
+Db::run('ALTER TABLE entity_obligations DROP FOREIGN KEY fk_eobl_guide, DROP KEY ix_eobl_guide, DROP COLUMN guide_id');
+Db::run('ALTER TABLE entity_registrations DROP COLUMN account_number');
+$before = (int) Db::value('SELECT COUNT(*) FROM entity_obligations');
+$steps = Migrations::run();
+ok(count($steps) === 2 && Db::value("SHOW COLUMNS FROM entity_obligations LIKE 'guide_id'") !== null && Db::value("SHOW COLUMNS FROM entity_registrations LIKE 'account_number'") !== null
+    && (int) Db::value('SELECT COUNT(*) FROM entity_obligations') === $before, 'An older database is brought up to date without losing records');
+eq(Migrations::run(), [], 'Running the update again changes nothing');
+
 echo "\n" . ($fail ? "FAILED: $fail failed, $pass passed\n" : "All $pass tests passed.\n");
 exit($fail ? 1 : 0);

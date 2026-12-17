@@ -1,6 +1,6 @@
-/* Dwell Central — business entities: an ownership map, a list, due dates, the review list, and a profile
-   for each entity (registrations, filings and deadlines, ownership, properties). Only executives and
-   administrators given entity access reach this page; the server checks every request. */
+/* Dwell Central — business entities: an ownership map, a list, due dates, how to renew, the review list, and
+   a profile for each entity (registrations, filings and deadlines, ownership, properties). Only executives
+   and administrators given entity access reach this page; the server checks every request. */
 (function ($, DC, d3) {
   'use strict';
 
@@ -10,7 +10,7 @@
   var GAP_X = 92;
   var GAP_Y = 16;
   var COL = CARD.w + GAP_X;
-  var TABS = [['map', 'Map'], ['list', 'List'], ['due', 'Due dates'], ['review', 'Review']];
+  var TABS = [['map', 'Map'], ['list', 'List'], ['due', 'Due dates'], ['guides', 'How to renew'], ['review', 'Review']];
   var HEALTH = {
     bad: { c: '#B3402F', label: 'Overdue or not in good standing' },
     attention: { c: '#93650F', label: 'Due within 30 days or needs follow-up' },
@@ -29,6 +29,35 @@
   function ext(url, label, cls) {
     if (!url || !/^https?:\/\//i.test(url)) return '';
     return '<a class="' + (cls || 'em-ext') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + DC.icon('link') + '</a>';
+  }
+  function host(url) { return String(url || '').replace(/^https?:\/\/(www\.)?/i, '').split(/[/?#]/)[0].toLowerCase(); }
+  /** A guide's text made safe to show: web addresses become links, and [Form name](https://…) names one. */
+  function rich(text) {
+    var re = /\[([^\]\n]{1,160})\]\((https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))+)\)|https?:\/\/[^\s<>"]+/gi, out = '', at = 0, m;
+    text = String(text || '');
+    while ((m = re.exec(text))) {
+      var link = m[2] || m[0].replace(/[.,;:!?)\]]+$/, '');
+      var plain = link.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+      out += esc(text.slice(at, m.index)) + ext(link, m[1] || (plain.length > 46 ? host(link) + '/…' : plain));
+      at = m.index + (m[2] ? m[0].length : link.length);
+    }
+    return out + esc(text.slice(at));
+  }
+  /** A guide keeps one item per line. A pasted list's own bullets or numbers are dropped. */
+  function lines(text) {
+    return String(text || '').split('\n').map(function (s) { return s.replace(/^\s*(?:[-•*–]|\d{1,2}[.)])\s+/, '').trim(); }).filter(Boolean);
+  }
+  function listOf(tag, cls, text) {
+    return '<' + tag + ' class="' + cls + '">' + lines(text).map(function (s) { return '<li>' + rich(s) + '</li>'; }).join('') + '</' + tag + '>';
+  }
+  function copyBtn(value, what) {
+    return '<button type="button" class="em-copy" data-copy="' + esc(value) + '" title="Copy" aria-label="' + esc('Copy ' + what + ' ' + value) + '">' + esc(value) + DC.icon('copy') + '</button>';
+  }
+  function bindCopy($el) {
+    $el.on('click', '.em-copy', function () {
+      var v = String($(this).attr('data-copy'));
+      DC.copy(v).then(function () { DC.toast('Copied ' + v); }).catch(function () { DC.toast('Couldn’t copy. Select the text instead.', 'error'); });
+    });
   }
   function money(n) { return n == null ? '' : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
   function fmt(d) { return d ? DC.date.full(d) : ''; }
@@ -131,6 +160,7 @@
     var collapsed = {};
     var lastTransform = null;
     var drawerFor = null;
+    var guideSel = +params.guide || null; // the guide open on the How to renew tab
     var map = null;
 
     var $page = $('<div class="org-page em-page"></div>');
@@ -149,7 +179,8 @@
     }
 
     function url(withId) {
-      return '#/entities/' + tab + (withId && drawerFor && drawerFor.type === 'entity' ? '?id=' + drawerFor.id : '');
+      return '#/entities/' + tab + (withId && drawerFor && drawerFor.type === 'entity' ? '?id=' + drawerFor.id
+        : tab === 'guides' && guideSel ? '?guide=' + guideSel : '');
     }
     function setTab(t) {
       tab = t;
@@ -176,11 +207,12 @@
           else if (drawerFor.type === 'owner' && X.owners[drawerFor.id]) openOwner(drawerFor.id);
           else { DC.closeDrawer(true); drawerFor = null; }
         }
+        if (next && next.steps) stepsDialog(DC.byId(D.obligations, next.steps));
       }).catch(DC.fail);
     }
 
     function index() {
-      X = { e: {}, owners: {}, regs: {}, obls: {}, up: {}, down: {}, owned: {}, props: {}, reviews: {} };
+      X = { e: {}, owners: {}, regs: {}, obls: {}, up: {}, down: {}, owned: {}, props: {}, reviews: {}, guides: {}, covers: {} };
       D.entities.forEach(function (e) { X.e[e.id] = e; });
       D.owners.forEach(function (o) { X.owners[o.id] = o; });
       D.registrations.forEach(function (r) { push(X.regs, r.entity_id, r); });
@@ -191,7 +223,12 @@
       });
       D.property_links.forEach(function (l) { push(X.props, l.entity_id, l); });
       D.reviews.forEach(function (v) { if (v.entity_id) push(X.reviews, v.entity_id, v); });
+      D.guides.forEach(function (g) { X.guides[g.id] = g; });
+      D.obligations.forEach(function (o) { if (o.guide_id && counts(o)) push(X.covers, o.guide_id, o); }); // in due order
     }
+
+    /** A filing someone still has to do: it applies, and its entity isn't closed. */
+    function counts(o) { return o.is_active && !!X.e[o.entity_id] && X.e[o.entity_id].status !== 'closed'; }
 
     function activeObls(id) { return (X.obls[id] || []).filter(function (o) { return o.is_active; }); }
     function nextDue(id) { return activeObls(id).filter(function (o) { return o.next_due_date; })[0] || null; }
@@ -241,6 +278,7 @@
       var $c = $('<div class="em-content"></div>').appendTo($body);
       if (tab === 'list') renderList($c);
       else if (tab === 'due') renderDue($c);
+      else if (tab === 'guides') renderGuides($c);
       else renderReview($c);
     }
 
@@ -559,7 +597,7 @@
       bindKpis($c);
       function text(e) {
         return [e.name, e.legal_name, e.aliases, e.file_number, e.dba, e.formation_state, e.entity_type]
-          .concat((X.regs[e.id] || []).map(function (r) { return r.file_number + ' ' + r.jurisdiction; })).filter(Boolean).join(' ').toLowerCase();
+          .concat((X.regs[e.id] || []).map(function (r) { return [r.file_number, r.account_number, r.jurisdiction].join(' '); })).filter(Boolean).join(' ').toLowerCase();
       }
       function draw() {
         var q = listFilter.q.trim().toLowerCase();
@@ -607,8 +645,7 @@
       bindKpis($c);
       function draw() {
         var list = D.obligations.filter(function (o) {
-          var e = X.e[o.entity_id];
-          if (!o.is_active || !e || e.status === 'closed') return false;
+          if (!counts(o)) return false;
           if (dueFilter.where && o.jurisdiction !== dueFilter.where) return false;
           if (dueFilter.range === 'follow') return o.follow_up || !o.next_due_date;
           if (!o.next_due_date) return dueFilter.range === 'all';
@@ -632,6 +669,7 @@
       $filters.on('change', 'select', function () { dueFilter.where = this.value; draw(); });
       $list.on('click', '.list-item', function (ev) { if (!$(ev.target).closest('a,button').length) openEntity(+$(this).data('entity')); });
       $list.on('click', '.js-done-obl', function () { doneForm(DC.byId(D.obligations, $(this).data('id'))); });
+      $list.on('click', '.js-steps', function () { stepsDialog(DC.byId(D.obligations, $(this).data('id'))); });
       draw();
     }
     function dueItem(o) {
@@ -643,13 +681,189 @@
         o.amount != null ? money(o.amount) + (o.amount_verified ? '' : ' (not verified)') : (o.amount_note ? (o.amount_note.length <= 48 ? o.amount_note : 'Amount: see the profile') : null),
         reminderText(o, true)].filter(Boolean);
       var side = (o.next_due_date ? '<span class="badge ' + (o.days < 0 ? 'danger' : o.days <= 30 ? 'warn' : 'outline') + '">' + esc(when(o.days)) + '</span>' : '') +
-        (o.follow_up ? '<span class="badge warn" title="' + esc(o.follow_up_note || '') + '">' + DC.icon('alert') + 'Follow up</span>' : '') +
-        ext(o.file_url, 'File / pay', 'btn btn-ghost btn-xs em-ext-btn') +
+        (o.follow_up && !o.follow_up_note ? '<span class="badge warn">' + DC.icon('alert') + 'Follow up</span>' : '') + // the note itself says it, below the title
+        stepsBtn(o) + ext(o.file_url, 'File / pay', 'btn btn-ghost btn-xs em-ext-btn') +
         (D.can_edit ? '<button type="button" class="btn btn-quiet btn-xs js-done-obl" data-id="' + o.id + '">' + DC.icon('check') + 'Done</button>' : '');
       return '<div class="list-item clickable" data-entity="' + o.entity_id + '">' + box +
         '<div class="li-body"><div class="li-main">' + esc(e.name) + ' — ' + esc(o.title) + '</div><div class="li-sub">' + esc(bits.join(' · ')) + '</div>' +
-        (o.follow_up && o.follow_up_note ? '<div class="li-sub em-warn-text">' + esc(o.follow_up_note) + '</div>' : '') + '</div>' +
+        (o.follow_up && o.follow_up_note ? '<div class="li-sub em-warn-text">' + DC.icon('alert') + esc(o.follow_up_note) + '</div>' : '') + '</div>' +
         '<div class="li-side">' + side + '</div></div>';
+    }
+
+    // ------------------------------------------------------------------ how to renew
+
+    function stepsBtn(o) {
+      return X.guides[o.guide_id] ? '<button type="button" class="btn btn-ghost btn-xs js-steps" data-id="' + o.id + '">' + DC.icon('steps') + 'Steps</button>' : '';
+    }
+    /** The registration or license a filing is for: the linked one, else the only one there. */
+    function regOf(o) {
+      var regs = X.regs[o.entity_id] || [], there = regs.filter(function (r) { return r.jurisdiction === o.jurisdiction; });
+      return DC.byId(regs, o.registration_id) || (there.length === 1 ? there[0] : null);
+    }
+    /** The numbers an agency looks an entity up by: [label, value]. */
+    function numbersOf(o) {
+      var e = X.e[o.entity_id], r = regOf(o), local = !!r && r.kind === 'license';
+      var file = r ? r.file_number : o.jurisdiction === e.formation_state ? e.file_number : null;
+      return [[local ? 'License' : o.jurisdiction === 'Georgia' ? 'Control number' : 'File number', file]]
+        .concat(r && r.account_number ? [['Account', r.account_number]] : [], local && e.sic ? [['SIC', e.sic]] : []);
+    }
+    /** What the agency's site or form asks for, from the entity's own record, ready to copy. */
+    function askedHtml(o) {
+      var e = X.e[o.entity_id], r = regOf(o) || {}, local = r.kind === 'license';
+      var row = function (label, value, extra) {
+        return value ? '<dt>' + esc(label) + '</dt><dd>' + copyBtn(value, label) + (extra || '') + '</dd>' : '';
+      };
+      return '<div class="em-asked"><div class="section-title">You’ll be asked for</div><dl class="dl em-dl">' +
+        numbersOf(o).map(function (n) { return n[1] ? row(n[0], n[1]) : '<dt>' + esc(n[0]) + '</dt><dd class="muted">Not recorded yet</dd>'; }).join('') +
+        row('Legal name', e.legal_name || e.name) + row('DBA', r.dba || e.dba) +
+        (local
+          ? row('NAICS', e.naics) + row('Location', r.address) + (e.has_ein ? '<dt>EIN</dt><dd>' + einHtml(e) + '</dd>' : '') +
+            dd(r.expires_on && r.expires_on < D.today ? 'License expired' : 'License expires', fmt(r.expires_on))
+          : row('Registered agent', r.registered_agent) + row('Agent address', r.agent_address) + row('Principal office', e.principal_address)) +
+        '</dl>' + (local && r.notes ? '<div class="em-asked-note">' + esc(r.notes) + '</div>' : '') + '</div>';
+    }
+
+    /** A guide's body: where to start, what to have ready, the steps, what to watch for, who to ask. o: the filing, when it's for one. */
+    function guideHtml(g, o) {
+      var part = function (title, html) { return html ? '<div class="section-title">' + title + '</div>' + html : ''; };
+      var own = o && o.file_url && host(o.file_url) !== host(g.portal_url) ? ext(o.file_url, host(o.file_url), 'btn btn-ghost btn-sm') : '';
+      var start = ext(g.portal_url, 'Open ' + (g.portal_name || host(g.portal_url)), 'btn btn-sm') + own;
+      return (start ? '<div class="em-start">' + start + '</div>' : '') +
+        (g.sign_in ? '<div class="em-signin">' + DC.icon('key') + '<div>' + lines(g.sign_in).map(rich).join('<br>') + '</div></div>' : '') +
+        (g.have_ready ? part('Have ready', listOf('ul', 'em-ready', g.have_ready)) : '') +
+        (g.steps ? part('Steps', listOf('ol', 'em-steps', g.steps)) : '') +
+        (g.watch_out ? '<div class="em-watch"><strong>' + DC.icon('alert') + 'Watch out for</strong>' + listOf('ul', 'em-ul', g.watch_out) + '</div>' : '') +
+        (g.contact ? part('Questions', '<div class="em-contact">' + lines(g.contact).map(rich).join('<br>') + '</div>') : '') +
+        (g.checked_on || g.source ? '<div class="em-source">' + (g.checked_on ? 'Checked ' + esc(fmt(g.checked_on)) + (g.source ? ' against ' : '') : 'Source: ') + lines(g.source).map(rich).join(' · ') + '</div>' : '');
+    }
+
+    /** How to renew one entity's filing: its own numbers first, then the shared guide. */
+    function stepsDialog(o) {
+      var e = o && X.e[o.entity_id], g = o && X.guides[o.guide_id];
+      if (!e || !g) return;
+      var cls = o.days == null ? 'info' : o.days < 0 ? 'danger' : o.days <= 30 ? 'warn' : 'outline';
+      var facts = [o.window_opens ? (o.window_opens > D.today ? 'Opens ' + fmt(o.window_opens) : 'Open now') : '',
+        o.amount != null ? money(o.amount) + (o.amount_verified ? '' : ' (not verified)') : '', o.amount_note, o.last_done_on ? 'Last done ' + fmt(o.last_done_on) : ''].filter(Boolean);
+      var $b = $('<div class="em-how"></div>').html(
+        '<div class="em-next"><strong>' + (o.next_due_date ? 'Due ' + esc(fmt(o.next_due_date)) : 'Due date to confirm') + '</strong>' +
+          (o.next_due_date ? '<span class="badge ' + cls + '">' + esc(when(o.days)) + '</span>' : '') + '</div>' +
+        (facts.length ? '<div class="small muted">' + esc(facts.join(' · ')) + '</div>' : '') +
+        (o.follow_up && o.follow_up_note ? '<div class="em-warn-text small">' + DC.icon('alert') + esc(o.follow_up_note) + '</div>' : '') +
+        (g.summary ? '<p class="em-sum">' + rich(g.summary) + '</p>' : '') + askedHtml(o) + guideHtml(g, o));
+      bindCopy($b);
+      bindEin($b, e);
+      var same = (X.covers[g.id] || []).length;
+      var foot = [$('<button type="button" class="btn btn-quiet btn-sm"></button>').text(same > 1 ? 'All ' + same + ' filings like this' : 'Open the guide').on('click', function () { openGuide(g.id); })];
+      if (D.can_edit) {
+        foot.push($('<button type="button" class="btn btn-quiet btn-sm">' + DC.icon('edit') + 'Edit guide</button>').on('click', function () { d.close(); guideForm(g, o.id); }), $('<span class="spacer"></span>'),
+          $('<button type="button" class="btn">' + DC.icon('check') + 'Mark done</button>').on('click', function () { d.close(); doneForm(o); }));
+      }
+      var d = DC.dialog({ title: o.title, eyebrow: e.name + ' · how to renew', wide: true, body: $b, foot: foot });
+    }
+    function openGuide(id) {
+      DC.closeDialogs();
+      DC.closeDrawer(true);
+      drawerFor = null;
+      guideSel = id;
+      setTab('guides');
+    }
+
+    /** Checklists for every renewal come first, then whatever is due soonest. */
+    function guideList() {
+      var due = function (g) { return ((X.covers[g.id] || [])[0] || {}).next_due_date || '9999'; };
+      return D.guides.slice().sort(function (a, b) {
+        return (!!a.jurisdiction - !!b.jurisdiction) || (due(a) < due(b) ? -1 : due(a) > due(b) ? 1 : 0) || a.title.localeCompare(b.title);
+      });
+    }
+    function entityCount(list) { var seen = {}; return list.filter(function (o) { return seen[o.entity_id] ? false : (seen[o.entity_id] = true); }).length; }
+    function overdue(list) { return list.filter(function (o) { return o.next_due_date && o.days < 0; }).length; }
+    /** "$1,840", or nothing when some amounts aren't known. */
+    function totalOf(list) {
+      return list.length && list.every(function (o) { return o.amount != null; }) ? money(list.reduce(function (n, o) { return n + Number(o.amount); }, 0)) : '';
+    }
+    function dueBadge(o) { return '<span class="badge ' + (o.days < 0 ? 'danger' : o.days <= 30 ? 'warn' : 'outline') + '">' + esc(when(o.days)) + '</span>'; }
+
+    function renderGuides($c) {
+      var list = guideList();
+      if (!list.length) {
+        $c.html('<div class="panel"><div class="empty"><strong>No renewal guides yet</strong>A guide holds the steps, documents and links for one kind of renewal, shared by every entity that files it.<div class="em-empty-actions"></div></div></div>');
+        if (D.can_edit) {
+          $c.find('.em-empty-actions').append($('<button type="button" class="btn btn-sm">' + DC.icon('plus') + 'Add a guide</button>').on('click', function () { guideForm(null); }),
+            $('<button type="button" class="btn btn-ghost btn-sm">' + DC.icon('upload') + 'Import workbook</button>').on('click', importDialog));
+        }
+        return;
+      }
+      var g = X.guides[guideSel] || list[0];
+      guideSel = g.id;
+      history.replaceState(null, '', url(true));
+      var covers = X.covers[g.id] || [], n = entityCount(covers), over = overdue(covers), next = covers.filter(function (o) { return o.next_due_date && o.days >= 0; })[0];
+      var line = function (x) {
+        var c = X.covers[x.id] || [], d = c[0] && c[0].next_due_date, over = overdue(c);
+        return x.jurisdiction ? (c.length ? DC.plural(entityCount(c), 'entity', 'entities') + (d ? ' · ' + (over ? over + ' overdue' : DC.date.full(d)) : '') : 'Nothing uses it yet') : 'For every renewal';
+      };
+      var late = function (x) { var c = (X.covers[x.id] || [])[0]; return c && c.days != null && c.days <= 30 ? ' is-' + (c.days < 0 ? 'late' : 'soon') : ''; };
+      var $w = $('<div class="em-guides"></div>').html(
+        '<nav class="em-guide-nav" aria-label="Renewal guides">' + list.map(function (x) {
+          return '<button type="button" data-guide="' + x.id + '"' + (x === g ? ' class="is-on" aria-current="true"' : '') + '><strong>' + esc(x.title) + '</strong><span class="' + late(x).trim() + '">' + esc(line(x)) + '</span></button>';
+        }).join('') + (D.can_edit ? '<button type="button" class="btn btn-ghost btn-sm js-add-guide">' + DC.icon('plus') + 'Add a guide</button>' : '') + '</nav>' +
+        '<div class="em-guide-pick">' + F.select('guide_pick', 'Guide', list.map(function (x) { return [x.id, x.title + ' (' + line(x) + ')']; }), g.id) + '</div>' +
+        '<article class="panel em-guide"><div class="em-guide-head"><div><div class="eyebrow">' + esc(g.jurisdiction || 'Every renewal') + '</div><h2>' + esc(g.title) + '</h2></div><span class="em-item-actions">' +
+          '<button type="button" class="icon-btn em-mini js-copy-guide" aria-label="Copy link" title="Copy link">' + DC.icon('link') + '</button>' + (D.can_edit ? editBtn('js-edit-guide', g.id, 'Edit guide') : '') + '</span></div>' +
+          (g.summary ? '<p class="em-sum">' + rich(g.summary) + '</p>' : '') +
+          (n ? '<div class="em-chips em-guide-facts"><span class="badge info">' + DC.plural(n, 'entity', 'entities') + '</span>' + (over ? '<span class="badge danger">' + over + ' overdue</span>' : '') +
+            (next ? '<span class="badge outline">Next due ' + esc(fmt(next.next_due_date)) + '</span>' + dueBadge(next) : '') +
+            (totalOf(covers) ? '<span class="badge outline">' + esc(totalOf(covers)) + ' in all</span>' : '') + '</div>' : '') +
+          guideHtml(g) + (g.jurisdiction ? coversHtml(g) : seasonHtml()) + '</article>').appendTo($c);
+      var pick = function (id) { guideSel = +id; render(); $body.scrollTop(0); };
+      $w.on('click', '[data-guide]', function () { pick($(this).data('guide')); });
+      $w.on('change', '[name=guide_pick]', function () { pick(this.value); });
+      $w.on('click', '.js-add-guide', function () { guideForm(null); });
+      $w.on('click', '.js-edit-guide', function () { guideForm(g); });
+      $w.on('click', '.js-copy-guide', function () { DC.copy(location.origin + location.pathname + '#/entities/guides?guide=' + g.id).then(function () { DC.toast('Link copied.'); }); });
+      $w.on('click', '.js-open-entity', function () { openEntity(+$(this).data('id')); });
+      $w.on('click', '.js-steps', function () { stepsDialog(DC.byId(D.obligations, $(this).data('id'))); });
+      $w.on('click', '.js-done-obl', function () { doneForm(DC.byId(D.obligations, $(this).data('id'))); });
+      bindCopy($w);
+    }
+    /** The entities a guide covers, with the numbers to look each one up by. */
+    function coversHtml(g) {
+      var groups = [], at = {};
+      (X.covers[g.id] || []).forEach(function (o) {
+        if (!at[o.title]) { at[o.title] = { title: o.title, items: [] }; groups.push(at[o.title]); }
+        at[o.title].items.push(o);
+      });
+      return groups.map(function (gr) {
+        return sectionHead(groups.length > 1 ? gr.title : 'Entities it covers', gr.items.length, totalOf(gr.items) ? '<span class="small muted">' + esc(totalOf(gr.items)) + ' in all</span>' : '') +
+          '<div class="table-wrap em-covers is-stacked"><table class="table"><thead><tr><th>Entity</th><th>Due</th><th class="num">Amount</th><th></th></tr></thead><tbody>' + gr.items.map(function (o) {
+            var e = X.e[o.entity_id];
+            return '<tr><td><button type="button" class="person-link js-open-entity" data-id="' + e.id + '">' + esc(e.name) + '</button>' +
+                '<div class="em-nums">' + numbersOf(o).map(function (x) { return '<span class="em-num"><span>' + esc(x[0]) + '</span> ' + (x[1] ? copyBtn(x[1], x[0]) : '<span class="muted">not recorded</span>') + '</span>'; }).join('') + '</div>' +
+                (o.follow_up ? '<div class="sub em-warn-text">' + DC.icon('alert') + esc(o.follow_up_note || 'Needs follow-up') + '</div>' : '') + '</td>' +
+              '<td class="nowrap">' + (o.next_due_date ? esc(fmt(o.next_due_date)) + '<div class="sub' + (o.days < 0 ? ' em-late' : '') + '">' + esc(when(o.days)) + '</div>' : 'To confirm') +
+                (o.last_done_on ? '<div class="sub">Done ' + esc(fmt(o.last_done_on)) + '</div>' : '') + '</td>' +
+              '<td class="num nowrap' + (o.amount == null ? ' is-blank' : '') + '">' + (o.amount != null ? esc(money(o.amount)) + (o.amount_verified ? '' : '<div class="sub">not verified</div>') : '—') + '</td>' +
+              '<td class="em-row-actions"><button type="button" class="btn btn-ghost btn-xs js-steps" data-id="' + o.id + '">Details</button>' +
+                (D.can_edit ? '<button type="button" class="btn btn-quiet btn-xs js-done-obl" data-id="' + o.id + '">' + DC.icon('check') + 'Done</button>' : '') + '</td></tr>';
+          }).join('') + '</tbody></table></div>';
+      }).join('');
+    }
+    /** The next 12 months in order: one line per filing and date, however many entities share it. */
+    function seasonHtml() {
+      var rows = [], at = {};
+      D.obligations.filter(function (o) { return counts(o) && o.next_due_date && o.days <= 365; }).forEach(function (o) {
+        var k = [o.next_due_date, o.title, o.jurisdiction].join('|');
+        if (!at[k]) rows.push(at[k] = []);
+        at[k].push(o);
+      });
+      if (!rows.length) return '';
+      return sectionHead('The next 12 months, in order') + '<div class="table-wrap em-covers is-stacked is-season"><table class="table"><thead><tr><th>Due</th><th>What</th><th class="num">Entities</th><th class="num">Total</th></tr></thead><tbody>' + rows.map(function (list) {
+        var o = list[0], g = X.guides[o.guide_id], n = entityCount(list), label = o.title + (o.jurisdiction && o.title.indexOf(o.jurisdiction) === -1 ? ' (' + o.jurisdiction + ')' : '');
+        return '<tr><td class="nowrap">' + esc(fmt(o.next_due_date)) + '<div class="sub' + (o.days < 0 ? ' em-late' : '') + '">' + esc(when(o.days)) + '</div></td>' +
+          '<td>' + (g ? '<button type="button" class="person-link" data-guide="' + g.id + '">' + esc(label) + '</button>' : esc(label)) +
+            '<div class="sub">' + esc([list.length <= 2 ? list.map(function (x) { return X.e[x.entity_id].name; }).join(', ') : '', o.window_opens ? (o.window_opens > D.today ? 'Opens ' + fmt(o.window_opens) : 'Open now') : ''].filter(Boolean).join(' · ')) + '</div></td>' +
+          '<td class="num">' + n + '<span class="em-if-stacked">' + (n === 1 ? ' entity' : ' entities') + '</span></td>' +
+          '<td class="num' + (totalOf(list) ? '' : ' is-blank') + '">' + (esc(totalOf(list)) || '—') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
     }
 
     // ------------------------------------------------------------------ review list
@@ -722,7 +936,8 @@
         '<div class="em-item-head"><strong>' + esc(r.jurisdiction) + '</strong><span class="badge outline">' + esc(L.reg_kinds[r.kind]) + '</span>' +
           '<span class="badge ' + STANDING_BADGE[r.standing] + '">' + esc(L.standings[r.standing]) + '</span>' +
           (D.can_edit ? '<span class="em-item-actions">' + editBtn('js-edit-reg', r.id, 'Edit registration') + '</span>' : '') + '</div>' +
-        '<dl class="dl em-dl">' + dd('Agency', r.agency) + dd('File number', r.file_number) + dd('Registered', fmt(r.registered_on)) +
+        '<dl class="dl em-dl">' + dd('Agency', r.agency) + dd(r.kind === 'license' ? 'License number' : 'File number', r.file_number) + dd('Account number', r.account_number) +
+          dd('Registered', fmt(r.registered_on)) +
           dd('Registry status', r.status, [r.status_checked_on ? 'Checked ' + fmt(r.status_checked_on) : '', r.status_source].filter(Boolean).join(' · ')) +
           dd('Registered agent', r.registered_agent, r.agent_address) + dd('Last annual filing', r.last_annual_filing) + dd('Expires', fmt(r.expires_on)) +
           dd('DBA', r.dba) + dd('Location', r.address) + dd('Handled by', r.handled_by) + '</dl>' +
@@ -745,7 +960,8 @@
           (o.amount == null && o.amount_note ? dd('Amount', o.amount_note) : '') +
           dd('Reminder', o.is_active && o.remind_on ? fmt(o.remind_on) + ' (' + DC.plural(o.reminder_days, 'day') + ' before)' : '') +
           dd('Last done', fmt(o.last_done_on), o.last_done_note) + dd('Rule checked', fmt(o.verified_on)) + dd('Handled by', o.handled_by) + '</dl>' +
-        ((o.file_url || o.info_url) ? '<div class="em-links">' + ext(o.file_url, 'File or pay') + ext(o.info_url, 'Official rule') + '</div>' : '') +
+        ((o.file_url || o.info_url || X.guides[o.guide_id]) ? '<div class="em-links">' + (X.guides[o.guide_id] ? '<button type="button" class="em-ext js-steps" data-id="' + o.id + '">' +
+          DC.icon('steps') + 'How to renew</button>' : '') + ext(o.file_url, 'File or pay') + ext(o.info_url, 'Official rule') + '</div>' : '') +
         (o.notes ? '<div class="note-box">' + esc(o.notes) + '</div>' : '') + '</div>';
     }
     function relHtml(r, dir, isPrimary) {
@@ -791,6 +1007,17 @@
       return out.length ? out.map(function (h) { return '<div class="em-go-row">' + h + '</div>'; }).join('') : '<span class="muted">No links recorded yet.</span>';
     }
 
+    /** Each filing still to do, in due order, with its guide in one line. */
+    function howHtml(e) {
+      var said = {};
+      return activeObls(e.id).map(function (o) {
+        var g = X.guides[o.guide_id], about = g && !said[g.id] ? g.summary : '';
+        if (g) said[g.id] = true;
+        return '<div class="em-how-row"><div><strong>' + esc(o.title) + '</strong><span class="sub">' + esc([o.next_due_date ? 'Due ' + fmt(o.next_due_date) : 'Due date to confirm', g ? '' : 'no steps recorded yet'].filter(Boolean).join(' · ')) + '</span>' +
+          (about ? '<div class="em-how-sum">' + rich(about) + '</div>' : '') + '</div>' + stepsBtn(o) + '</div>';
+      }).join('');
+    }
+
     function profileHtml(e) {
       var regs = X.regs[e.id] || [], obls = X.obls[e.id] || [], up = ownersOf(e.id), down = X.down[e.id] || [], props = X.props[e.id] || [];
       var open = openReviews(e.id), resolved = (X.reviews[e.id] || []).length - open.length;
@@ -809,13 +1036,14 @@
           '<div class="em-answer"><div class="em-q">Where is it registered?</div>' + (regs.length ? regChips(regs, false) : '<span class="muted">No registrations recorded yet.</span>') + '</div>' +
           '<div class="em-answer"><div class="em-q">What’s due next?</div>' + (nd ? nextHtml(e, nd)
             : '<span class="muted">' + (activeObls(e.id).length ? 'A filing is recorded, but its next due date needs confirming.' : 'No filings recorded yet.') + '</span>') + '</div>' +
-          '<div class="em-answer"><div class="em-q">Where do I go?</div>' + whereHtml(nd, regs) + '</div></div>' +
+          '<div class="em-answer"><div class="em-q">Where do I go?</div>' + whereHtml(nd, regs) + '</div>' +
+          (activeObls(e.id).length ? '<div class="em-answer"><div class="em-q">How do I renew it?</div>' + howHtml(e) + '</div>' : '') + '</div>' +
 
         sectionHead('Details') + '<dl class="dl">' +
           dd('Legal name', e.legal_name) + dd('Also known as', e.aliases ? e.aliases.split('\n').join(' · ') : '') +
           dd('Entity type', e.entity_type) + dd('Formed', [e.formation_state, fmt(e.formation_date)].filter(Boolean).join(', ')) +
           dd('File number', e.file_number, e.formation_state ? 'In ' + e.formation_state : '') +
-          '<dt>EIN</dt><dd>' + (e.has_ein ? '<span class="js-ein-val em-mono">' + esc(e.ein_masked) + '</span> <button type="button" class="link-btn js-ein">Show</button>' : '<span class="muted">Not recorded</span>') +
+          '<dt>EIN</dt><dd>' + (e.has_ein ? einHtml(e) : '<span class="muted">Not recorded</span>') +
             (e.ein_note ? '<span class="sub">' + esc(e.ein_note) + '</span>' : '') + '</dd>' +
           dd('EIN start date', fmt(e.federal_start)) + dd('DBA', e.dba) + dd('SIC / NAICS', [e.sic, e.naics].filter(Boolean).join(' / ')) +
           dd('Principal office', e.principal_address) + dd('Mailing address', e.mailing_address) + dd('Company', brand ? brand.name : '') +
@@ -863,19 +1091,13 @@
       $p.on('click', '.js-copy-link', function () {
         DC.copy(location.origin + location.pathname + '#/entities/' + tab + '?id=' + e.id).then(function () { DC.toast('Link copied.'); });
       });
-      $p.on('click', '.js-ein', function () {
-        var $b = $(this), $v = $p.find('.js-ein-val');
-        if ($b.data('shown')) { $v.text(e.ein_masked); $b.text('Show').data('shown', false); return; }
-        DC.post('entities.ein', { id: e.id }).then(function (r) {
-          $v.text(r.ein); $b.text('Hide').data('shown', true);
-          setTimeout(function () { if ($b.data('shown')) { $v.text(e.ein_masked); $b.text('Show').data('shown', false); } }, 30000);
-        }).catch(DC.fail);
-      });
+      bindEin($p, e);
       $p.on('click', '.js-add-reg', function () { registrationForm(e, null); });
       $p.on('click', '.js-edit-reg', function () { registrationForm(e, DC.byId(X.regs[e.id] || [], $(this).data('id'))); });
       $p.on('click', '.js-add-obl', function () { obligationForm(e, null); });
       $p.on('click', '.js-edit-obl', function () { obligationForm(e, DC.byId(X.obls[e.id] || [], $(this).data('id'))); });
       $p.on('click', '.js-done-obl', function () { doneForm(DC.byId(X.obls[e.id] || [], $(this).data('id'))); });
+      $p.on('click', '.js-steps', function () { stepsDialog(DC.byId(X.obls[e.id] || [], $(this).data('id'))); });
       $p.on('click', '.js-add-owner', function () { relationshipForm({ child_id: e.id }); });
       $p.on('click', '.js-add-owned', function () { relationshipForm({ parent_entity_id: e.id }); });
       $p.on('click', '.js-add-prop', function () { propertyForm(e, null); });
@@ -891,6 +1113,18 @@
       });
       bindLinks($p);
       bindReviewActions($p);
+    }
+    function einHtml(e) { return '<span class="js-ein-val em-mono">' + esc(e.ein_masked) + '</span> <button type="button" class="link-btn js-ein">Show</button>'; }
+    /** The full EIN is fetched when asked for (each look is logged) and hides itself again after 30 seconds. */
+    function bindEin($el, e) {
+      $el.on('click', '.js-ein', function () {
+        var $b = $(this), $v = $b.siblings('.js-ein-val');
+        if ($b.data('shown')) { $v.text(e.ein_masked); $b.text('Show').data('shown', false); return; }
+        DC.post('entities.ein', { id: e.id }).then(function (r) {
+          $v.text(r.ein); $b.text('Hide').data('shown', true);
+          setTimeout(function () { if ($b.data('shown')) { $v.text(e.ein_masked); $b.text('Show').data('shown', false); } }, 30000);
+        }).catch(DC.fail);
+      });
     }
     /** Ownership links and names that open other profiles (shared by entity and owner profiles). */
     function bindLinks($p) {
@@ -997,8 +1231,9 @@
       var html =
         '<div class="row-3">' + F.select('kind', 'Type', pairs(L.reg_kinds), r.kind) + F.text('jurisdiction', 'Where', r.jurisdiction, { list: 'em-places', ph: 'Georgia, City of Atlanta…' }) +
           F.text('agency', 'Agency', r.agency, { ph: 'Secretary of State' }) + '</div>' +
-        '<div class="row-3">' + F.text('file_number', 'File, license or account number', r.file_number) + F.text('registered_on', 'Registered on', r.registered_on, { type: 'date' }) +
-          F.text('expires_on', 'Expires', r.expires_on, { type: 'date' }) + '</div>' +
+        '<div class="row">' + F.text('file_number', 'File or license number', r.file_number) +
+          F.text('account_number', 'Account number', r.account_number, { hint: 'If the agency uses one besides the license number.' }) + '</div>' +
+        '<div class="row">' + F.text('registered_on', 'Registered on', r.registered_on, { type: 'date' }) + F.text('expires_on', 'Expires', r.expires_on, { type: 'date' }) + '</div>' +
         '<fieldset class="group"><legend>Standing</legend><div class="row-3">' + F.select('standing', 'Standing', pairs(L.standings), r.standing) +
           F.text('status', 'Registry status (their wording)', r.status, { ph: 'Active/Compliance' }) + F.text('status_checked_on', 'Checked on', r.status_checked_on, { type: 'date' }) + '</div>' +
           '<div class="row">' + F.text('status_source', 'Checked where', r.status_source, { ph: 'Georgia eCorp' }) + F.text('last_annual_filing', 'Last annual filing', r.last_annual_filing, { ph: '2026' }) + '</div></fieldset>' +
@@ -1029,6 +1264,7 @@
           F.text('reminder_days', 'Remind this many days before', o.reminder_days, { type: 'number', attrs: ' min="0" max="365"' }) + '</div>' +
         '<div class="row-3">' + F.text('amount', 'Amount ($)', o.amount, { ph: '60' }) + F.text('amount_note', 'About the amount', o.amount_note) +
           '<div class="field"><span class="field-label">Amount checked</span>' + F.check('amount_verified', 'Verified with the agency', o.amount_verified) + '</div></div>' +
+        F.select('guide_id', 'How to renew it', D.guides.map(function (g) { return [g.id, g.title]; }), o.guide_id, { empty: 'No guide yet' }) +
         '<div class="row">' + F.text('file_url', 'Where to file or pay (link)', o.file_url, { type: 'url', ph: 'https://' }) + F.text('info_url', 'Official rule (link)', o.info_url, { type: 'url', ph: 'https://' }) + '</div>' +
         '<div class="row-3">' + F.text('verified_on', 'Rule checked on', o.verified_on, { type: 'date' }) + F.text('handled_by', 'Handled by', o.handled_by) + F.text('last_done_on', 'Last done', o.last_done_on, { type: 'date' }) + '</div>' +
         '<div class="checks">' + F.check('follow_up', 'Needs follow-up', o.follow_up) + '</div>' + F.area('follow_up_note', 'What to follow up', o.follow_up_note, { rows: 2 }) +
@@ -1039,6 +1275,29 @@
         extra: isNew ? { entity_id: e.id } : { id: o.id },
         del: isNew ? null : { label: 'Delete filing', action: 'entities.obligation.delete', data: { id: o.id },
           message: 'Delete “' + o.title + '” for ' + e.name + '? If it simply stopped applying, untick “Still applies” instead.' }
+      });
+    }
+
+    /** steps: the filing whose steps to show again after saving. */
+    function guideForm(g, steps) {
+      var isNew = !g;
+      g = g || { checked_on: D.today };
+      var used = isNew ? 0 : D.obligations.filter(function (o) { return o.guide_id === g.id; }).length;
+      var each = 'One per line. Web addresses become links; [Form name](https://…) gives one a name.';
+      formDialog({
+        title: isNew ? 'Add a renewal guide' : g.title, eyebrow: isNew ? 'How to renew' : 'Edit guide' + (used ? ' · used by ' + DC.plural(used, 'filing') : ''),
+        action: 'entities.guide.save', extra: isNew ? {} : { id: g.id },
+        html: '<div class="row">' + F.text('title', 'Name', g.title, { ph: 'City of Marietta business license' }) +
+            F.text('jurisdiction', 'Where', g.jurisdiction, { list: 'em-places', hint: 'Leave blank for a checklist that applies to every renewal.' }) + '</div>' +
+          F.area('summary', 'In short', g.summary, { rows: 2 }) +
+          '<div class="row">' + F.text('portal_name', 'Where to start', g.portal_name, { ph: 'ATLBIZ' }) + F.text('portal_url', 'Link to start from', g.portal_url, { type: 'url', ph: 'https://' }) + '</div>' +
+          F.area('sign_in', 'Signing in', g.sign_in, { rows: 2, hint: 'Name the 1Password item. Never put a password here: everyone with entity access can read guides.' }) +
+          F.area('have_ready', 'Have ready', g.have_ready, { rows: 4, hint: each }) + F.area('steps', 'Steps', g.steps, { rows: 8, hint: each }) + F.area('watch_out', 'Watch out for', g.watch_out, { rows: 4, hint: each }) +
+          F.area('contact', 'Questions (phone, email, office)', g.contact, { rows: 3 }) +
+          '<div class="row">' + F.area('source', 'Official pages it was checked against', g.source, { rows: 2 }) + F.text('checked_on', 'Checked on', g.checked_on, { type: 'date' }) + '</div>' + datalist('em-places', places()),
+        after: function (r) { guideSel = r.id; return steps ? { steps: steps } : null; },
+        del: isNew ? null : { label: 'Delete guide', action: 'entities.guide.delete', data: { id: g.id },
+          message: 'Delete “' + g.title + '”?' + (used ? ' The ' + DC.plural(used, 'filing') + ' using it ' + (used === 1 ? 'is' : 'are') + ' kept, without steps.' : '') }
       });
     }
 
@@ -1152,7 +1411,7 @@
       var file = null, hash = null;
       var $b = $('<div class="em-import">' +
         '<p class="em-lead">Upload the entity workbook (.xlsx). You’ll see what would change before anything is saved. The file isn’t kept on the server.</p>' +
-        '<label class="dropzone">' + DC.icon('upload') + '<strong>Choose the entity workbook</strong><span>Sheets: Entities, Registrations, Deadlines, Ownership, Properties, Review</span><input type="file" accept=".xlsx" hidden></label>' +
+        '<label class="dropzone">' + DC.icon('upload') + '<strong>Choose the entity workbook</strong><span>Sheets: Entities, Registrations, Guides, Deadlines, Ownership, Properties, Review</span><input type="file" accept=".xlsx" hidden></label>' +
         '<div class="js-out"></div></div>');
       var $apply = $('<button type="button" class="btn" disabled>Apply changes</button>');
       var d = DC.dialog({ title: 'Import the entity workbook', eyebrow: 'Entities', xwide: true, body: $b,
@@ -1220,7 +1479,7 @@
     var hits = [];
     var active = -1;
     function searchText(e) {
-      return [e.name, e.legal_name, e.aliases, e.file_number, e.dba].concat((X.regs[e.id] || []).map(function (r) { return r.file_number; })).filter(Boolean).join(' ').toLowerCase();
+      return [e.name, e.legal_name, e.aliases, e.file_number, e.dba].concat((X.regs[e.id] || []).map(function (r) { return [r.file_number, r.account_number].join(' '); })).filter(Boolean).join(' ').toLowerCase();
     }
     function showResults() {
       var q = $search.val().trim().toLowerCase();

@@ -85,8 +85,8 @@ should handle those (if nobody is ticked, every system administrator gets them).
 
 ## Business entities
 
-The **Entities** page answers three questions about any entity: where it's registered, what's due next,
-and where to go to take care of it.
+The **Entities** page answers four questions about any entity: where it's registered, what's due next,
+where to go to take care of it, and how to renew it.
 
 | I want to… | Do this |
 |---|---|
@@ -94,11 +94,19 @@ and where to go to take care of it.
 | See how everything fits together | **Map**. Drag to move, scroll to zoom; the side buttons fit, expand or collapse. Dashed lines aren't confirmed yet; dotted lines are additional owners. *People and outside owners* and *Closed entities* switch those on or off |
 | Place an entity that has no owner yet | It's in *Not on the map*. Open it → **Owned by → Add owner**: another entity, or a person or outside party, with the share and role if known. **Confirm** once it's verified |
 | Record that a filing was done | **Due dates** or the profile → **Mark done**. Yearly, quarterly and monthly filings move to their next date |
+| Plan the renewal season | **How to renew** → the checklist at the top: what to gather, and every filing of the next 12 months in order |
+| Renew one entity's license or registration | **Due dates** or the profile → **Steps**: the numbers you'll be asked for (click one to copy it), where to sign in, what to have ready, the steps and what to watch for. Then **Mark done** |
+| Renew many at once | **How to renew** → the guide: every entity it covers, with its numbers, due date and fee |
+| Correct a guide when an agency changes something | **How to renew** → the guide's pencil button. One item per line; web addresses become links. Update *Checked on* too |
+| Give a filing its guide | Profile → the filing's pencil button → **How to renew it** |
 | Change a due date, fee or link | Profile → the filing's pencil button |
 | Work through the open questions | **Review** → read the next step → fix the record → **Resolve** with a short note (the note and your name are kept) |
 | See an EIN | Profile → **Show** next to the masked number. Each look is recorded in the audit log |
 
 The entity workbook contains EINs. Keep it off shared drives and email, and out of the code repository.
+
+**No passwords in guides.** Everyone with entity access can read them, so a guide names the
+password-manager item to use. Text like "Password: …" is refused, in the form and in the workbook.
 
 ## Celebration emails
 

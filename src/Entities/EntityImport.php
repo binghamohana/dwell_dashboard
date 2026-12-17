@@ -12,7 +12,7 @@ use Dwell\Import\SpreadsheetReader;
 use Dwell\Org\Organization;
 
 /**
- * Loads the entity workbook (sheets Entities, Registrations, Deadlines, Ownership, Properties, Review).
+ * Loads the entity workbook (sheets Entities, Registrations, Guides, Deadlines, Ownership, Properties, Review).
  *
  * Preview lists what would change; Apply makes those changes. The workbook holds EINs, so the file is
  * never stored: Apply takes the same file again, works out the plan again against the records as they
@@ -21,7 +21,8 @@ use Dwell\Org\Organization;
  * Rules: entities are matched by name, then by any name the app knows them by, then by legal name.
  * A blank cell never erases anything, "Unknown" never replaces a known status, an import never turns
  * a confirmed ownership link back to pending, a deadline the app has already marked done keeps the
- * app's newer due date, and review items already in the app are left as they are.
+ * app's newer due date, review items already in the app are left as they are, and text that looks like a
+ * password is never loaded into a renewal guide.
  */
 final class EntityImport
 {
@@ -37,19 +38,24 @@ final class EntityImport
         ]],
         'registrations' => ['title' => 'Registrations', 'names' => ['registrations', 'registration', 'jurisdictions'], 'required' => ['entity', 'jurisdiction'], 'columns' => [
             'entity' => ['entity'], 'kind' => ['type', 'kind'], 'jurisdiction' => ['jurisdiction', 'state'], 'agency' => ['agency'],
-            'file_number' => ['filenumber', 'controlnumber', 'accountnumber', 'licensenumber'], 'registered_on' => ['registeredon', 'registrationdate'],
+            'file_number' => ['filenumber', 'controlnumber', 'licensenumber'], 'account_number' => ['accountnumber'], 'registered_on' => ['registeredon', 'registrationdate'],
             'status' => ['status'], 'standing' => ['standing'], 'status_checked_on' => ['checkedon', 'statuscheckedon'], 'status_source' => ['statussource'],
             'registered_agent' => ['registeredagent'], 'agent_address' => ['agentaddress'], 'last_annual_filing' => ['lastannualfiling', 'lastannualregistration'],
             'expires_on' => ['expires', 'expireson'], 'record_url' => ['recordlink', 'record'], 'lookup_hint' => ['howtolookitup', 'lookup'],
             'handled_by' => ['handledby'], 'dba' => ['dba'], 'address' => ['location', 'address'], 'notes' => ['notes'],
         ]],
+        'guides' => ['title' => 'Guides', 'names' => ['guides', 'guide', 'renewalguides', 'howtorenew'], 'required' => ['title'], 'columns' => [
+            'title' => ['guide', 'title'], 'jurisdiction' => ['jurisdiction'], 'summary' => ['inshort', 'summary'], 'portal_name' => ['wheretostart', 'portal'],
+            'portal_url' => ['startlink', 'portallink'], 'sign_in' => ['signin'], 'have_ready' => ['haveready'], 'steps' => ['steps'],
+            'watch_out' => ['watchoutfor', 'watchout'], 'contact' => ['questions', 'contact'], 'source' => ['source'], 'checked_on' => ['checkedon'],
+        ], 'read' => ['source' => 'note:500']],
         'deadlines' => ['title' => 'Deadlines', 'names' => ['deadlines', 'obligations', 'filings', 'duedates'], 'required' => ['entity', 'title'], 'columns' => [
             'entity' => ['entity'], 'title' => ['obligation', 'filing', 'title'], 'kind' => ['type', 'kind'], 'jurisdiction' => ['jurisdiction'],
             'frequency' => ['frequency'], 'due_rule' => ['duerule'], 'next_due_date' => ['nextduedate', 'nextdue', 'duedate'], 'window_opens' => ['windowopens'],
             'amount' => ['amount'], 'amount_verified' => ['amountverified'], 'amount_note' => ['amountnote'], 'file_url' => ['filepaylink', 'filelink', 'paylink'],
             'info_url' => ['rulesource', 'rulelink'], 'verified_on' => ['verifiedon'], 'handled_by' => ['handledby'], 'follow_up' => ['followup'],
             'follow_up_note' => ['followupnote'], 'reminder_days' => ['reminddaysbefore', 'reminderdays'], 'last_done_on' => ['lastdone', 'lastdoneon'],
-            'notes' => ['notes'],
+            'guide' => ['guide', 'howtorenew'], 'notes' => ['notes'],
         ]],
         'ownership' => ['title' => 'Ownership', 'names' => ['ownership', 'owners', 'relationships'], 'required' => ['owner', 'owns'], 'columns' => [
             'owner' => ['owner'], 'owner_type' => ['ownertype'], 'owns' => ['owns', 'entity'], 'percent' => ['percent', 'share'],
@@ -67,17 +73,18 @@ final class EntityImport
     /** How each field's cells are read (anything not listed is one line of text). */
     private const READ = [
         'formation_date' => 'date', 'federal_start' => 'date', 'registered_on' => 'date', 'status_checked_on' => 'date', 'expires_on' => 'date',
-        'next_due_date' => 'date', 'window_opens' => 'date', 'verified_on' => 'date', 'last_done_on' => 'date',
-        'record_url' => 'url', 'file_url' => 'url', 'info_url' => 'url', 'amount' => 'money', 'percent' => 'percent', 'ein' => 'ein',
+        'next_due_date' => 'date', 'window_opens' => 'date', 'verified_on' => 'date', 'last_done_on' => 'date', 'checked_on' => 'date',
+        'record_url' => 'url', 'file_url' => 'url', 'info_url' => 'url', 'portal_url' => 'url', 'amount' => 'money', 'percent' => 'percent', 'ein' => 'ein',
         'amount_verified' => 'bool', 'follow_up' => 'bool', 'reminder_days' => 'days',
         'notes' => 'note:5000', 'detail' => 'note:5000', 'due_rule' => 'note:500', 'follow_up_note' => 'note:500', 'note' => 'note:500',
-        'suggestion' => 'note:500', 'aliases' => 'note:1000',
+        'suggestion' => 'note:500', 'aliases' => 'note:1000', 'summary' => 'note:500', 'sign_in' => 'note:500', 'have_ready' => 'note:5000',
+        'steps' => 'note:8000', 'watch_out' => 'note:5000', 'contact' => 'note:1000',
     ];
     private const LENGTHS = [
-        'name' => 160, 'entity_type' => 60, 'formation_state' => 40, 'file_number' => 60, 'sic' => 60, 'naics' => 120,
+        'name' => 160, 'entity_type' => 60, 'formation_state' => 40, 'file_number' => 60, 'account_number' => 60, 'sic' => 60, 'naics' => 120,
         'principal_address' => 255, 'mailing_address' => 255, 'jurisdiction' => 80, 'agency' => 120, 'status' => 80, 'registered_agent' => 190,
         'agent_address' => 255, 'last_annual_filing' => 20, 'handled_by' => 120, 'address' => 255, 'title' => 255, 'amount_note' => 255,
-        'role' => 80, 'source' => 190, 'owner' => 160, 'owns' => 160,
+        'role' => 80, 'source' => 190, 'owner' => 160, 'owns' => 160, 'guide' => 160, 'portal_name' => 120,
     ];
 
     /** Field names as the preview shows them. */
@@ -85,14 +92,16 @@ final class EntityImport
         'legal_name' => 'Legal name', 'aliases' => 'Also known as', 'entity_type' => 'Entity type', 'status' => 'Status', 'formation_state' => 'Formed in',
         'formation_date' => 'Formation date', 'file_number' => 'File number', 'ein' => 'EIN', 'ein_note' => 'EIN note', 'federal_start' => 'EIN start date',
         'dba' => 'DBA', 'sic' => 'SIC', 'naics' => 'NAICS', 'principal_address' => 'Principal office', 'mailing_address' => 'Mailing address', 'notes' => 'Notes',
-        'kind' => 'Type', 'jurisdiction' => 'Jurisdiction', 'agency' => 'Agency', 'registered_on' => 'Registered on', 'standing' => 'Standing',
+        'kind' => 'Type', 'jurisdiction' => 'Jurisdiction', 'agency' => 'Agency', 'account_number' => 'Account number', 'registered_on' => 'Registered on', 'standing' => 'Standing',
         'status_checked_on' => 'Checked on', 'status_source' => 'Status source', 'registered_agent' => 'Registered agent', 'agent_address' => 'Agent address',
         'last_annual_filing' => 'Last annual filing', 'expires_on' => 'Expires', 'record_url' => 'Record link', 'lookup_hint' => 'How to look it up',
         'handled_by' => 'Handled by', 'address' => 'Location', 'title' => 'Obligation', 'frequency' => 'Frequency', 'due_rule' => 'Due rule',
         'next_due_date' => 'Next due date', 'window_opens' => 'Window opens', 'amount_cents' => 'Amount', 'amount_verified' => 'Amount verified',
         'amount_note' => 'Amount note', 'file_url' => 'File / pay link', 'info_url' => 'Rule source', 'verified_on' => 'Verified on', 'follow_up' => 'Follow up',
         'follow_up_note' => 'Follow-up note', 'reminder_days' => 'Remind days before', 'last_done_on' => 'Last done', 'percent' => 'Percent', 'role' => 'Role',
-        'source' => 'Source', 'note' => 'Note', 'property_id' => 'Property record',
+        'source' => 'Source', 'note' => 'Note', 'property_id' => 'Property record', 'guide' => 'How to renew', 'summary' => 'In short',
+        'portal_name' => 'Where to start', 'portal_url' => 'Start link', 'sign_in' => 'Sign in', 'have_ready' => 'Have ready', 'steps' => 'Steps',
+        'watch_out' => 'Watch out for', 'contact' => 'Questions', 'checked_on' => 'Checked on',
     ];
 
     private const PREVIEW_LIMIT = 300;
@@ -110,6 +119,8 @@ final class EntityImport
     private array $refs = [];
     /** "n:KEY" → name, for the preview */
     private array $newNames = [];
+    /** guide title key → [ref, title]: "g:ID" (in the app) or "ng:KEY" (new) */
+    private array $guides = [];
 
     // ---------------------------------------------------------------- entry points
 
@@ -185,13 +196,14 @@ final class EntityImport
         }
         $sheets = $p->sheets($book['sheets']);
         if (!$sheets && !$p->errors) {
-            $p->errors[] = 'No sheet in this file looks like the entity workbook. It needs at least one of these sheets: Entities, Registrations, Deadlines, Ownership, Properties, Review.';
+            $p->errors[] = 'No sheet in this file looks like the entity workbook. It needs at least one of these sheets: ' . implode(', ', array_column(self::SHEETS, 'title')) . '.';
         }
         if ($p->errors) {
             return $p;
         }
         $p->entities($sheets['entities'] ?? null);
         isset($sheets['registrations']) && $p->registrations($sheets['registrations']);
+        $p->guides($sheets['guides'] ?? null);
         isset($sheets['deadlines']) && $p->deadlines($sheets['deadlines']);
         isset($sheets['ownership']) && $p->ownership($sheets['ownership']);
         isset($sheets['properties']) && $p->properties($sheets['properties']);
@@ -219,7 +231,7 @@ final class EntityImport
 
     // ---------------------------------------------------------------- reading sheets
 
-    /** Find each known sheet and its header row. @return array<string, array{title: string, labels: array, rows: array}> */
+    /** Find each known sheet and its header row. @return array<string, array{title: string, labels: array, rows: array, read: array, blank: array}> */
     private function sheets(array $book): array
     {
         $out = [];
@@ -248,7 +260,8 @@ final class EntityImport
                         $list[] = [$i + 1, $row];
                     }
                 }
-                $out[$key] = ['title' => (string) $title, 'labels' => $labels, 'rows' => $list];
+                $out[$key] = ['title' => (string) $title, 'labels' => $labels, 'rows' => $list, 'read' => $cfg['read'] ?? [],
+                    'blank' => array_fill_keys(array_keys($cfg['columns']), null)];
                 $this->found[$key] = (string) $title;
                 continue 2;
             }
@@ -279,17 +292,16 @@ final class EntityImport
         return null;
     }
 
-    /** One row's cells → values (null when blank). A cell that can't be read is left out, with a warning. */
+    /** One row's cells → values (null when blank or the sheet has no such column). A cell that can't be read is left out, with a warning. */
     private function cells(array $sheet, int $line, array $row): array
     {
-        $out = [];
+        $out = $sheet['blank'];
         foreach ($row as $field => $raw) {
             $text = self::text($raw);
-            $out[$field] = null;
             if ($text === '') {
                 continue;
             }
-            $rule = explode(':', self::READ[$field] ?? 'text');
+            $rule = explode(':', $sheet['read'][$field] ?? self::READ[$field] ?? 'text');
             $number = is_int($raw) || is_float($raw);
             try {
                 $out[$field] = match ($rule[0]) {
@@ -644,7 +656,7 @@ final class EntityImport
         return $out;
     }
 
-    private const REG_FIELDS = ['kind', 'jurisdiction', 'agency', 'file_number', 'registered_on', 'status', 'standing', 'status_checked_on', 'status_source',
+    private const REG_FIELDS = ['kind', 'jurisdiction', 'agency', 'file_number', 'account_number', 'registered_on', 'status', 'standing', 'status_checked_on', 'status_source',
         'registered_agent', 'agent_address', 'last_annual_filing', 'expires_on', 'record_url', 'lookup_hint', 'handled_by', 'dba', 'address', 'notes'];
 
     private function registrations(array $sheet): void
@@ -713,6 +725,52 @@ final class EntityImport
         }
     }
 
+    /** Matched by title. Deadlines name a guide from this sheet, or one already in the app. */
+    private function guides(?array $sheet): void
+    {
+        $db = [];
+        foreach (Db::all('SELECT * FROM entity_guides ORDER BY id') as $g) {
+            $db[Organization::key($g['title'])] = $g;
+            $this->guides[Organization::key($g['title'])] = ['g:' . $g['id'], $g['title']];
+        }
+        $seen = [];
+        foreach ($sheet['rows'] ?? [] as [$line, $row]) {
+            $v = $this->cells($sheet, $line, $row);
+            if ($v['title'] === null) {
+                $this->skip('guides', $sheet, $line, 'no guide named');
+                continue;
+            }
+            $v['title'] = mb_substr($v['title'], 0, 160);
+            $k = Organization::key($v['title']);
+            if (isset($seen[$k])) {
+                $this->skip('guides', $sheet, $line, "same guide as row {$seen[$k]}");
+                continue;
+            }
+            $seen[$k] = $line;
+            foreach ($v as $f => $text) {
+                if (Entities::looksLikePassword($text)) {
+                    $this->warn($sheet, $line, '“' . ($sheet['labels'][$f] ?? $f) . '” looks like it has a password in it; left out (name the password-manager item instead)');
+                    $v[$f] = null;
+                }
+            }
+            $data = self::present($v, array_keys(Entities::GUIDE_SPEC));
+            $before = $db[$k] ?? null;
+            if ($before) {
+                $changes = self::changed($before, $data);
+                if (!$changes) {
+                    $this->count('guides', 'unchanged');
+                    continue;
+                }
+                $this->ops[] = ['op' => 'guide', 'ref' => 'g:' . $before['id'], 'id' => (int) $before['id'], 'data' => $changes];
+                $this->change('guides', 'update', $before['title'], $before, $changes);
+            } else {
+                $this->guides[$k] = ["ng:$k", $v['title']];
+                $this->ops[] = ['op' => 'guide', 'ref' => "ng:$k", 'id' => null, 'data' => $data];
+                $this->change('guides', 'create', $v['title']);
+            }
+        }
+    }
+
     private const OBL_FIELDS = ['title', 'kind', 'jurisdiction', 'frequency', 'due_rule', 'next_due_date', 'window_opens', 'amount_cents', 'amount_verified',
         'amount_note', 'file_url', 'info_url', 'verified_on', 'handled_by', 'follow_up', 'follow_up_note', 'reminder_days', 'last_done_on', 'notes'];
 
@@ -739,6 +797,10 @@ final class EntityImport
             $v['frequency'] = $this->choice($sheet, $line, 'frequency', $v['frequency'], Entities::FREQUENCIES, ['yearly' => 'annual', 'once' => 'one_time']);
             $v['amount_cents'] = $v['amount'];
             $data = self::present($v, self::OBL_FIELDS);
+            $guide = $v['guide'] === null ? null : ($this->guides[Organization::key($v['guide'])] ?? null);
+            if ($v['guide'] !== null && $guide === null) {
+                $this->warn($sheet, $line, "no guide named “{$v['guide']}” on the Guides sheet or in the app; left out");
+            }
             $tk = Organization::key($v['title']);
             if (isset($seen["$ref|$tk"])) {
                 $this->skip('deadlines', $sheet, $line, "same obligation as row {$seen["$ref|$tk"]}");
@@ -758,14 +820,19 @@ final class EntityImport
                     unset($data['last_done_on']);
                 }
                 $changes = self::changed($before, $data);
-                if (!$changes) {
+                $had = $before['guide_id'] !== null ? 'g:' . $before['guide_id'] : null;
+                $link = $guide !== null && $guide[0] !== $had ? $guide : null;
+                if (!$changes && !$link) {
                     $this->count('deadlines', 'unchanged');
                     continue;
                 }
-                $this->ops[] = ['op' => 'obligation', 'entity' => $ref, 'id' => (int) $before['id'], 'data' => $changes, 'jurisdiction' => $v['jurisdiction']];
-                $this->change('deadlines', 'update', $label, $before, $changes);
+                $this->ops[] = ['op' => 'obligation', 'entity' => $ref, 'id' => (int) $before['id'], 'data' => $changes, 'guide' => $link[0] ?? null,
+                    'jurisdiction' => $v['jurisdiction'] ?? $before['jurisdiction']];
+                $titles = array_column($this->guides, 1, 0);
+                $this->change('deadlines', 'update', $label, $before + ['guide' => $titles[$had] ?? null], $changes + ($link ? ['guide' => $link[1]] : []));
             } else {
-                $this->ops[] = ['op' => 'obligation', 'entity' => $ref, 'id' => null, 'data' => $data + ['kind' => 'other', 'frequency' => 'annual'], 'jurisdiction' => $v['jurisdiction']];
+                $this->ops[] = ['op' => 'obligation', 'entity' => $ref, 'id' => null, 'data' => $data + ['kind' => 'other', 'frequency' => 'annual'],
+                    'guide' => $guide[0] ?? null, 'jurisdiction' => $v['jurisdiction']];
                 $this->change('deadlines', 'create', $label);
             }
         }
@@ -990,6 +1057,7 @@ final class EntityImport
         $now = Time::nowDb();
         $ids = [];
         $owners = [];
+        $guides = [];
         $created = 0;
         $updated = 0;
         $toLink = [];
@@ -1039,8 +1107,24 @@ final class EntityImport
                     }
                     break;
 
+                case 'guide':
+                    if ($id === null) {
+                        $guides[$op['ref']] = Db::insert('entity_guides', $op['data'] + ['created_at' => $now, 'updated_at' => $now]);
+                        Audit::log('entity_guide_create', 'entity_guide', $guides[$op['ref']], 'Renewal guide added from the workbook: ' . $op['data']['title']);
+                        $created++;
+                    } else {
+                        $before = Db::one('SELECT * FROM entity_guides WHERE id = ?', [$id]);
+                        Db::update('entity_guides', $op['data'] + ['updated_at' => $now], 'id = :id', ['id' => $id]);
+                        Audit::log('entity_guide_update', 'entity_guide', $id, 'Renewal guide updated from the workbook: ' . $before['title'], Audit::diff($before, $op['data']));
+                        $updated++;
+                    }
+                    break;
+
                 case 'obligation':
                     $eid = $entity($op['entity']);
+                    if ($op['guide'] !== null) {
+                        $op['data']['guide_id'] = str_starts_with($op['guide'], 'g:') ? (int) substr($op['guide'], 2) : $guides[$op['guide']];
+                    }
                     if ($id === null) {
                         $id = Db::insert('entity_obligations', $op['data'] + ['entity_id' => $eid, 'created_at' => $now, 'updated_at' => $now]);
                         Audit::log('entity_obligation_create', 'entity', $eid, $op['data']['title'] . ' added from the workbook');

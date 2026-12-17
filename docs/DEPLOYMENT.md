@@ -148,8 +148,12 @@ sudo -u www-data php bin/install.php
 sudo -u www-data php bin/check.php
 ```
 
-The business-entities update adds new tables, which `install.php` creates. After it, give entity access
-to the people who should have it, then load the entity workbook from **Entities → Import workbook**:
+`install.php` adds whatever tables and columns an update needs, and changes nothing when run again. The
+how-to-renew update adds a guides table and two columns; load the guides afterwards from
+**Entities → Import workbook**.
+
+After the business-entities update, give entity access to the people who should have it, then load the
+entity workbook the same way:
 
 ```bash
 sudo -u www-data php bin/admin.php entities you@yourdomain.com edit
@@ -181,7 +185,7 @@ sudo -u www-data php bin/admin.php password you@yourdomain.com
 - Fictional demo data: `php tests/seed-demo.php` (refuses unless `debug` is on and the database is
   empty). Sign in as `admin@example.com` / `dwell-demo-2026`.
 - Tests: `DC_DB_NAME=dwell_test php tests/run.php` against a separate database whose name contains
-  `test` (it is wiped each run). 161 checks (the 133 Phase 1 checks also on PHP 8.1; all 161 on PHP 8.4
+  `test` (it is wiped each run). 186 checks (the 133 Phase 1 checks also on PHP 8.1; all 186 on PHP 8.4
   with MySQL 8.4).
 - No build step. Files in `public/assets` are cache-busted automatically. d3 7.9.0 and jQuery 3.7.1
   are vendored in `public/assets/vendor`.

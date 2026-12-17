@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS entity_registrations (
   jurisdiction        VARCHAR(80)  NOT NULL,      -- Georgia, Delaware, City of Atlanta, Cobb County
   agency              VARCHAR(120) NULL,
   file_number         VARCHAR(60)  NULL,
+  account_number      VARCHAR(60)  NULL,          -- when the agency uses one besides the license number
   registered_on       DATE NULL,
   status              VARCHAR(80)  NULL,          -- the registry's own wording, e.g. Active/Compliance
   standing            ENUM('good','attention','bad','closed','unknown') NOT NULL DEFAULT 'unknown',
@@ -189,12 +190,34 @@ CREATE TABLE IF NOT EXISTS entity_registrations (
   CONSTRAINT fk_ereg_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- How to renew: one guide per agency and kind of filing, shared by every entity that files it. A guide
+-- names the password-manager item to sign in with; text that looks like a password is refused.
+CREATE TABLE IF NOT EXISTS entity_guides (
+  id            INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  title         VARCHAR(160) NOT NULL,
+  jurisdiction  VARCHAR(80)  NULL,          -- NULL for a checklist that applies to every renewal
+  summary       VARCHAR(500) NULL,
+  portal_name   VARCHAR(120) NULL,          -- where to start, e.g. ATLBIZ
+  portal_url    VARCHAR(500) NULL,
+  sign_in       VARCHAR(500) NULL,
+  have_ready    TEXT NULL,                  -- have_ready, steps and watch_out hold one item per line
+  steps         TEXT NULL,
+  watch_out     TEXT NULL,
+  contact       VARCHAR(1000) NULL,
+  source        VARCHAR(500) NULL,
+  checked_on    DATE NULL,
+  created_at    DATETIME NOT NULL,
+  updated_at    DATETIME NOT NULL,
+  UNIQUE KEY uq_eguide_title (title)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Recurring filings and payments, each with its own due date: reminders go out reminder_days before
 -- next_due_date, and calendar_event_id is kept once a calendar is connected (not built yet).
 CREATE TABLE IF NOT EXISTS entity_obligations (
   id                 INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   entity_id          INT UNSIGNED NOT NULL,
   registration_id    INT UNSIGNED NULL,
+  guide_id           INT UNSIGNED NULL,          -- how to renew it (entity_guides)
   title              VARCHAR(160) NOT NULL,
   kind               ENUM('annual_registration','annual_report','franchise_tax','annual_tax','license_renewal','agent_fee','other') NOT NULL DEFAULT 'other',
   jurisdiction       VARCHAR(80)  NULL,
@@ -221,8 +244,10 @@ CREATE TABLE IF NOT EXISTS entity_obligations (
   updated_at         DATETIME NOT NULL,
   KEY ix_eobl_entity (entity_id),
   KEY ix_eobl_due (is_active, next_due_date),
+  KEY ix_eobl_guide (guide_id),
   CONSTRAINT fk_eobl_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE,
-  CONSTRAINT fk_eobl_registration FOREIGN KEY (registration_id) REFERENCES entity_registrations (id) ON DELETE SET NULL
+  CONSTRAINT fk_eobl_registration FOREIGN KEY (registration_id) REFERENCES entity_registrations (id) ON DELETE SET NULL,
+  CONSTRAINT fk_eobl_guide FOREIGN KEY (guide_id) REFERENCES entity_guides (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- People and outside parties (trusts, partners) that own entities but aren't entities here.

@@ -136,6 +136,11 @@ final class Router
                 return ['ok' => true];
             }],
             'entities.obligation.done'     => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'obligation' => Entities::markDone($in)]],
+            'entities.guide.save'          => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::saveGuide($in)]],
+            'entities.guide.delete'        => ['POST', 'entities.edit', static function ($in) {
+                Entities::deleteGuide((int) ($in['id'] ?? 0));
+                return ['ok' => true];
+            }],
             'entities.relationship.save'   => ['POST', 'entities.edit', static fn ($in) => ['ok' => true, 'id' => Entities::saveRelationship($in)]],
             'entities.relationship.delete' => ['POST', 'entities.edit', static function ($in) {
                 Entities::deleteRelationship((int) ($in['id'] ?? 0));
