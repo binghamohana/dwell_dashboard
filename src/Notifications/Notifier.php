@@ -315,10 +315,13 @@ final class Notifier
             if ($owner['id']) {
                 $recipients[] = $rows[$owner['id']];
             }
-            if (Settings::get('notify_dotted_line') && $r['dotted_line_id'] && $r['dotted_line_id'] !== $owner['id']) {
-                $dl = $rows[$r['dotted_line_id']] ?? null;
-                if (Owners::isValid($dl, $r)) {
-                    $recipients[] = $dl;
+            if (Settings::get('notify_dotted_line')) {
+                // Their other managers: people who share the supervisor's role, and the dotted line
+                foreach (array_unique(array_merge(Employees::coManagers()[$r['id']] ?? [], [$r['dotted_line_id']])) as $mid) {
+                    $other = $mid && $mid !== $owner['id'] ? ($rows[$mid] ?? null) : null;
+                    if ($other && Owners::isValid($other, $r)) {
+                        $recipients[] = $other;
+                    }
                 }
             }
             $title = Celebrations::title($e, $r);
@@ -336,7 +339,7 @@ final class Notifier
                 $details['Where'] = $prop['name'];
             }
             foreach ($recipients as $rec) {
-                $isDotted = (int) $rec['id'] !== (int) $owner['id'];
+                $isCopy = (int) $rec['id'] !== (int) $owner['id'];
                 $hello = 'Hi ' . Employees::greetingName($rec) . ',';
                 $model = $kind === 'advance'
                     ? [
@@ -344,7 +347,7 @@ final class Notifier
                         'eyebrow'    => 'Coming up ' . $weekday,
                         'heading'    => "$title is $when",
                         'paragraphs' => [$hello, 'A quick heads-up so there’s time to plan something: a card, a treat, or a mention at the next huddle.'
-                            . ($isDotted ? ' (You’re receiving this as their dotted-line manager.)' : '')],
+                            . ($isCopy ? ' (You’re receiving this as another of their managers.)' : '')],
                         'details'    => $details,
                         'buttons'    => ['Open Dwell Central' => self::link('people/' . $r['id'])],
                     ]
@@ -352,7 +355,7 @@ final class Notifier
                         'preheader'  => "Today is $title",
                         'eyebrow'    => Time::fmtDate($e['date']),
                         'heading'    => 'Today Is ' . $title . '!',
-                        'paragraphs' => [$hello, (string) Settings::get('day_of_note') . ($isDotted ? ' (You’re receiving this as their dotted-line manager.)' : '')],
+                        'paragraphs' => [$hello, (string) Settings::get('day_of_note') . ($isCopy ? ' (You’re receiving this as another of their managers.)' : '')],
                         'details'    => $details,
                         'buttons'    => ['Open Dwell Central' => self::link('people/' . $r['id'])],
                     ];

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Dwell\Import;
 
+use Dwell\Core\AppError;
 use Dwell\Core\Util;
 use Dwell\Org\Organization;
 
@@ -11,18 +12,27 @@ use Dwell\Org\Organization;
  * "Properties", "Departments"). They are read together with the People sheet, so a single upload
  * can set up the whole organization: records are matched by name (or any "Also known as"
  * spelling), created or updated, and the People sheet's choices resolve to them automatically.
- * Blank cells never erase saved values. Property managers are resolved by Importer once people
- * are known.
+ * Blank cells never erase saved values. How records fit together ("Part of", "Under the oversight of") is
+ * worked out once every sheet has been read, so the order of rows doesn't matter; property managers and
+ * overseers are resolved by Importer once people are known.
  */
 final class OrgSheets
 {
     /** table => [sheet name, first-column header, columns: header => field] */
     public const SHEETS = [
         'brands'      => ['Companies', 'company', ['company' => 'name', 'color' => 'color']],
-        'entities'    => ['Legal entities', 'legal entity', ['legal entity' => 'name', 'full legal name' => 'legal_name', 'type' => 'kind', 'company' => 'brand', 'also known as' => 'aliases']],
-        'properties'  => ['Properties', 'property office', ['property office' => 'name', 'property' => 'name', 'short name' => 'short_name', 'type' => 'kind', 'company' => 'brand', 'address' => 'address', 'property manager' => 'manager', 'also known as' => 'aliases']],
-        'departments' => ['Departments', 'department', ['department' => 'name', 'also known as' => 'aliases']],
+        'entities'    => ['Legal entities', 'legal entity', ['legal entity' => 'name', 'full legal name' => 'legal_name', 'type' => 'kind', 'company' => 'brand', 'under the oversight of' => 'oversight_entity_id', 'overseen by' => 'overseers', 'also known as' => 'aliases']],
+        'properties'  => ['Properties', 'property office', ['property office' => 'name', 'property' => 'name', 'short name' => 'short_name', 'type' => 'kind', 'company' => 'brand', 'part of' => 'parent_id', 'address' => 'address', 'property manager' => 'manager', 'also known as' => 'aliases']],
+        'departments' => ['Departments', 'department', ['department' => 'name', 'part of' => 'entity_id', 'overseen by' => 'overseers', 'also known as' => 'aliases']],
     ];
+
+    /** Columns that point to another organization record: field => [table it points to, sheet to name in messages]. */
+    private const LINKS = [
+        'oversight_entity_id' => ['entities', 'Legal entities'],
+        'parent_id'           => ['properties', 'Properties'],
+        'entity_id'           => ['entities', 'Legal entities'],
+    ];
+    private const LOOKUP_KIND = ['brands' => 'brand', 'entities' => 'entity', 'properties' => 'property', 'departments' => 'department'];
 
     private const COLORS = ['#2E6B4F', '#9A5B2E', '#4B4E8A', '#6B6F2E', '#2B4F86', '#8A4B6E'];
     /** The first release's default for Dwell Communities; older workbook copies still carry it. */
@@ -62,6 +72,23 @@ final class OrgSheets
         return array_values(array_unique(array_filter(array_map(static fn ($a) => Util::cleanText($a, 120), $parts))));
     }
 
+    /** "Pat Lee (Executive oversight); Dana Roe" → [['name' => 'Pat Lee', 'label' => 'Executive oversight'], ['name' => 'Dana Roe', 'label' => null]] */
+    private static function people(mixed $v): array
+    {
+        $out = [];
+        foreach (preg_split('/[;\n]+|,(?![^()]*\))/', (string) $v) ?: [] as $part) {
+            $label = null;
+            if (preg_match('/^(.*?)\(([^()]*)\)\s*$/u', $part, $m)) {
+                [, $part, $label] = $m;
+            }
+            $name = Util::cleanText($part, 190);
+            if ($name !== '') {
+                $out[] = ['name' => $name, 'label' => Util::nullable(Util::cleanText($label ?? '', 80))];
+            }
+        }
+        return $out;
+    }
+
     private static function kind(string $table, mixed $v): ?string
     {
         $k = self::key($v);
@@ -86,7 +113,6 @@ final class OrgSheets
         if (!$out['present']) {
             return $out;
         }
-        $lookupKind = ['brands' => 'brand', 'entities' => 'entity', 'properties' => 'property', 'departments' => 'department'];
         $colorIndex = 0;
         foreach (self::SHEETS as $table => [$title, $firstHeader, $map]) {
             $rows = self::sheetRows($sheets, $title);
@@ -128,7 +154,7 @@ final class OrgSheets
                 $get = static fn ($f) => isset($cols[$f]) ? ($row[$cols[$f]] ?? null) : null;
                 $raw = $get('name');
                 $name = Util::cleanText(is_float($raw) && floor($raw) === $raw ? (string) (int) $raw : (string) $raw, 160);
-                $rec = ['sheet' => $title, 'row' => $i + 1, 'name' => $name, 'action' => null, 'id' => null, 'changes' => [], 'issues' => [], 'input' => []];
+                $rec = ['sheet' => $title, 'row' => $i + 1, 'name' => $name, 'action' => null, 'id' => null, 'changes' => [], 'issues' => [], 'input' => [], 'links' => []];
                 if ($name === '') {
                     $rec['action'] = 'error';
                     $rec['issues'][] = 'No name in this row (skipped)';
@@ -204,6 +230,14 @@ final class OrgSheets
                     if ($table === 'properties' && trim((string) $get('manager')) !== '') {
                         $rec['manager'] = Util::cleanText($get('manager'), 190);
                     }
+                    foreach (array_keys(self::LINKS) as $f) {
+                        if (isset($cols[$f]) && trim((string) $get($f)) !== '') {
+                            $rec['links'][$f] = Util::cleanText($get($f), 160);
+                        }
+                    }
+                    if (isset($cols['overseers']) && ($people = self::people($get('overseers')))) {
+                        $rec['overseers'] = $people;
+                    }
                 }
 
                 if ($before) {
@@ -235,13 +269,51 @@ final class OrgSheets
                 }
                 $rec['ref'] = $ref;
                 foreach ($keys as $k) {
-                    $out['lookup'][$lookupKind[$table]][$k] = ['id' => $ref, 'name' => $name];
+                    $out['lookup'][self::LOOKUP_KIND[$table]][$k] = ['id' => $ref, 'name' => $name];
                 }
                 $out['counts'][$rec['action']]++;
                 $out['records'][$table][] = $rec;
             }
         }
+        foreach ($out['records'] as $table => $recs) {
+            foreach (array_keys($recs) as $i) {
+                self::resolveLinks($out, $table, $i);
+            }
+        }
         return $out;
+    }
+
+    /** Turn "Part of" and "Under the oversight of" into records (saved ones, or ones this upload adds). */
+    private static function resolveLinks(array &$out, string $table, int $i): void
+    {
+        $rec = &$out['records'][$table][$i];
+        $before = $rec['id'] ? Organization::get($table, $rec['id']) : null;
+        foreach ($rec['links'] as $f => $text) {
+            [$target, $sheet] = self::LINKS[$f];
+            unset($rec['links'][$f]);
+            $hit = $out['lookup'][self::LOOKUP_KIND[$target]][Organization::key($text)] ?? null;
+            $id = $hit['id'] ?? Organization::match($target, $text);
+            if (!$id) {
+                $rec['issues'][] = self::LABELS[$f] . " “{$text}” isn’t on the $sheet sheet or in Dwell Central (left as it is)";
+            } elseif ($table === $target && $id === $rec['ref']) {
+                $rec['issues'][] = self::LABELS[$f] . ' can’t be the record itself';
+            } elseif (($before[$f] ?? null) !== $id) {
+                $rec['links'][$f] = $id;
+                self::addChange($out, $table, $i, $f, self::show($f, $before[$f] ?? null), $hit['name'] ?? self::show($f, $id));
+            }
+        }
+    }
+
+    /** Add a change found after the sheets were read (a link, a manager, overseers) to a planned record. */
+    public static function addChange(array &$org, string $table, int $i, string $field, string $from, string $to): void
+    {
+        $rec = &$org['records'][$table][$i];
+        $rec['changes'][] = ['field' => $field, 'from' => $from, 'to' => $to];
+        if ($rec['action'] === 'unchanged') {
+            $rec['action'] = 'update';
+            $org['counts']['unchanged']--;
+            $org['counts']['update']++;
+        }
     }
 
     private static function show(string $field, mixed $v): string
@@ -253,12 +325,15 @@ final class OrgSheets
             'brand_id' => is_int($v) ? (Organization::get('brands', $v)['name'] ?? '?') : 'new company',
             'kind'     => ['employer' => 'Employer', 'contractor' => 'Contractors (1099)', 'other' => 'Other', 'property' => 'Property', 'office' => 'Office', 'team' => 'Team'][$v] ?? (string) $v,
             'aliases'  => str_replace("\n", ', ', (string) $v),
+            'oversight_entity_id', 'entity_id' => Organization::get('entities', (int) $v)['name'] ?? '?',
+            'parent_id' => Organization::get('properties', (int) $v)['name'] ?? '?',
             default    => (string) $v,
         };
     }
 
     public const LABELS = ['name' => 'Name', 'color' => 'Color', 'legal_name' => 'Full legal name', 'kind' => 'Type', 'brand_id' => 'Company',
-        'short_name' => 'Short name', 'address' => 'Address', 'aliases' => 'Also known as', 'manager_id' => 'Property manager'];
+        'short_name' => 'Short name', 'address' => 'Address', 'aliases' => 'Also known as', 'manager_id' => 'Property manager',
+        'oversight_entity_id' => 'Under the oversight of', 'parent_id' => 'Part of', 'entity_id' => 'Part of', 'overseers' => 'Overseen by'];
 
     /** Create/update the planned records. Fills $map with placeholder => id. Returns [created, updated]. */
     public static function apply(array $org, array &$map): array
@@ -281,12 +356,34 @@ final class OrgSheets
                     $map[$rec['ref']] = $id;
                     $created++;
                 } else {
-                    Organization::save($table, ['id' => $rec['id']] + $input);
+                    if ($input) {
+                        Organization::save($table, ['id' => $rec['id']] + $input);
+                    }
                     $map[$rec['ref']] = $rec['id'];
                     $updated++;
                 }
             }
         }
         return [$created, $updated];
+    }
+
+    /** "Part of" and "Under the oversight of", once every record exists. Returns what couldn't be saved. */
+    public static function applyLinks(array $org, array $map): array
+    {
+        $problems = [];
+        foreach ($org['records'] as $table => $recs) {
+            foreach ($recs as $rec) {
+                $links = array_map(static fn ($id) => is_int($id) ? $id : ($map[$id] ?? null), $rec['links'] ?? []);
+                if ($rec['action'] === 'error' || !($links = array_filter($links)) || !isset($map[$rec['ref']])) {
+                    continue;
+                }
+                try {
+                    Organization::save($table, ['id' => (int) $map[$rec['ref']]] + $links);
+                } catch (AppError $e) {
+                    $problems[] = $rec['name'] . ': ' . $e->getMessage(); // e.g. a group inside a group
+                }
+            }
+        }
+        return $problems;
     }
 }

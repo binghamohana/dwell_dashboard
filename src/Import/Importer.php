@@ -20,13 +20,16 @@ use Dwell\Org\Organization;
  *                import is applied or discarded.
  *  2. preview(): every row is matched (HR ID → work email → name) and compared with what is saved.
  *                Nothing is written. Unknown companies/divisions must be matched to records or
- *                created; duplicates and ambiguous matches need a decision; records marked
- *                "verified" are protected: their changes are skipped unless explicitly approved.
+ *                created; duplicates and ambiguous matches need a decision, and so does a new name
+ *                that is nearly the same as a saved one; records marked "verified" are protected:
+ *                their changes are skipped unless explicitly approved.
  *  3. apply():   only the plan the administrator saw (checked by a hash) is applied, in one
  *                transaction, with every change in the audit log.
  *
  * Blank cells never erase saved data, impossible dates are flagged "needs review" instead of
- * being used, and former employees are skipped unless they are already in Dwell Central.
+ * being used, and past employees are skipped unless they are already in Dwell Central. Someone whose
+ * last day is still ahead stays on the team until it has passed; a last day the file doesn't give is
+ * flagged to confirm, never made up.
  */
 final class Importer
 {
@@ -40,7 +43,7 @@ final class Importer
         'job_title'          => ['Job title', ['job title', 'title', 'position', 'position title']],
         'department'         => ['Department', ['department', 'dept', 'department name']],
         'status'             => ['Status', ['employee status', 'status', 'employment status']],
-        'term_date'          => ['Term date', ['term date', 'termination date', 'separation date', 'end date']],
+        'term_date'          => ['Last day', ['last day', 'last day worked', 'last day of work', 'last day of employment', 'last working day', 'term date', 'termination date', 'separation date', 'end date']],
         'company'            => ['Company / legal entity', ['company name', 'company', 'entity', 'legal entity', 'employer']],
         'division'           => ['Property / division', ['division', 'property', 'location', 'site', 'community', 'property name', 'property office', 'primary property', 'property or office']],
         'hire_date'          => ['Hire date', ['client hire date', 'hire date', 'most recent hire date', 'rehire date', 'start date', 'date of hire']],
@@ -50,15 +53,18 @@ final class Importer
         'birth_month'        => ['Birth month', ['birth month', 'birthday month', 'month of birth']],
         'birth_day'          => ['Birth day', ['birth day', 'birthday day', 'day of birth']],
         'supervisor'         => ['Supervisor', ['supervisor', 'manager', 'reports to', 'supervisor name', 'manager name', 'supervisor email', 'manager email', 'direct supervisor']],
+        'co_managers'        => ['Also reports to', ['also reports to', 'joint managers', 'joint supervisors', 'other managers', 'additional managers']],
         'dotted_line'        => ['Dotted-line manager', ['dotted line manager', 'dotted line', 'dotted line supervisor']],
+        'placement_note'     => ['Placement to confirm', ['placement to confirm', 'placement note', 'placement']],
     ];
 
     private const LABELS = [
         'first_name' => 'First name', 'last_name' => 'Last name', 'preferred_name' => 'Preferred name', 'hr_id' => 'Employee ID',
         'work_email' => 'Work email', 'job_title' => 'Job title', 'department_id' => 'Department', 'entity_id' => 'Legal entity',
-        'property_id' => 'Property', 'status' => 'Status', 'term_date' => 'Term date', 'hire_date' => 'Hire date',
+        'property_id' => 'Property', 'status' => 'Status', 'term_date' => 'Last day', 'hire_date' => 'Hire date',
         'original_hire_date' => 'Original hire date', 'classification' => 'Classification', 'birthday' => 'Birthday',
         'birth_year' => 'Birth year', 'supervisor_id' => 'Supervisor', 'hire_status' => 'Hire date check', 'dotted_line_id' => 'Dotted-line manager',
+        'placement_note' => 'Placement to confirm',
     ];
 
     private const VALUE_TABLES = ['entity' => 'entities', 'property' => 'properties', 'department' => 'departments'];
@@ -249,7 +255,7 @@ final class Importer
             $cell = static fn ($f) => isset($columns[$f]) ? ($row[$columns[$f]] ?? null) : null;
             $p = self::normalizeRow($cell, $columns, $date1904, $storeYear, $today);
             $p['row'] = $i + 1;
-            // Only values on rows that will be imported need a decision (not skipped former employees).
+            // Only values on rows that will be imported need a decision (not skipped past employees).
             $known = (!empty($p['data']['hr_id']) && isset($byHr[$p['data']['hr_id']]))
                 || (!empty($p['data']['work_email']) && isset($byEmail[$p['data']['work_email']]))
                 || isset($byKey[$p['key']]) || ($p['alt_key'] && isset($byKey[$p['alt_key']]));
@@ -264,6 +270,15 @@ final class Importer
             }
             $parsed[] = $p;
         }
+
+        // Saved people no row names exactly: only these can be "the same person, spelled differently".
+        $exact = [];
+        foreach ($parsed as $p) {
+            foreach (array_merge([$byHr[$p['data']['hr_id'] ?? ''] ?? null, $byEmail[$p['data']['work_email'] ?? ''] ?? null], $byKey[$p['key']] ?? [], $byKey[$p['alt_key'] ?? ''] ?? []) as $found) {
+                $exact[$found ?? 0] = true;
+            }
+        }
+        $unnamed = array_diff_key(Employees::rows(), $exact);
 
         // ---- values: match to saved records, or use the administrator's choice
         $valueDecisions = (array) ($decisions['values'] ?? []);
@@ -354,10 +369,22 @@ final class Importer
                     $out['match_by'] = 'your choice';
                 }
             }
-            if (count($candidates) > 1) {
+            $similar = !$candidates && !isset($dec['match']) && empty($dec['skip']) && ($p['data']['status'] !== 'terminated' || $includeTerminated)
+                ? self::similar($p, $unnamed) : [];
+            if (count($candidates) > 1 || $similar) {
                 $out['action'] = 'ambiguous';
-                $out['candidates'] = array_map(static fn ($cid) => ['id' => $cid, 'name' => Employees::displayName(Employees::row($cid)), 'code' => Employees::row($cid)['code']], $candidates);
-                $out['issues'][] = 'More than one saved person has this name. Choose who this is, or create a new person.';
+                $out['similar'] = (bool) $similar;
+                $out['candidates'] = array_map(static fn ($cid) => ['id' => $cid, 'name' => Employees::legalName(Employees::row($cid)), 'code' => Employees::row($cid)['code'],
+                    'past' => Employees::row($cid)['status'] === 'terminated'], $similar ?: $candidates);
+                $out['issues'][] = $similar
+                    ? 'Nobody saved has exactly this name, but one is close. Choose the saved person if it’s them (their name is corrected), or create a new person.'
+                    : 'More than one saved person has this name. Choose who this is, or create a new person.';
+                $planRows[] = $out;
+                continue;
+            }
+            if ($candidates && isset($matchedIds[$candidates[0]])) {
+                $out['action'] = 'duplicate';
+                $out['issues'][] = 'Another row in this file is already ' . Employees::displayName(Employees::row($candidates[0])) . ' (only the first row is used)';
                 $planRows[] = $out;
                 continue;
             }
@@ -383,11 +410,16 @@ final class Importer
             }
             $out['fields'] = $display;
             $existingId = $candidates[0] ?? null;
+            $saved = $existingId ? Employees::row($existingId) : null;
+            if ($data['status'] === 'terminated' && empty($data['term_date']) && empty($saved['term_date']) && ($saved || $includeTerminated)) {
+                $out['issues'][] = 'No last day in the file: it will be flagged to confirm';
+            }
 
             if (!$existingId) {
                 if ($data['status'] === 'terminated' && !$includeTerminated) {
                     $out['action'] = 'skip';
-                    $out['skip_reason'] = 'Former employee who isn’t in Dwell Central (not imported)';
+                    $out['skip_reason'] = 'Past employee who isn’t in Dwell Central yet. To add them, tick the box below';
+                    $out['past_not_added'] = true;
                 } elseif (!empty($dec['skip'])) {
                     $out['action'] = 'skip';
                     $out['skip_reason'] = 'Skipped by you';
@@ -403,8 +435,14 @@ final class Importer
             }
 
             // Compare with the saved record. Blank cells never erase saved values.
-            $before = Employees::row($existingId);
+            $before = $saved;
             $matchedIds[$existingId] = true;
+            if ($data['status'] === 'terminated' && $before['status'] !== 'terminated' && empty($data['term_date']) && $before['term_date']) {
+                $out['issues'][] = 'Their last day is ' . self::day($before['term_date']) . ': they stay on the team until it has passed';
+                $data['status'] = $before['status'];
+            } elseif ($data['status'] !== 'terminated' && $before['status'] === 'terminated') {
+                $out['issues'][] = 'They’re in Past employees now: applying this brings them back to the team';
+            }
             $out['employee_id'] = $existingId;
             $out['code'] = $before['code'];
             $changes = [];
@@ -434,11 +472,11 @@ final class Importer
             if ($data['hire_date'] && $before['hire_date'] && $data['hire_date'] < $before['hire_date']) {
                 $out['issues'][] = 'The file has an earlier hire date than the saved record: it may be an older copy. Check before applying.';
             }
-            // Rehire: a former employee is active again with a later hire date.
+            // Rehire: a past employee is active again with a later hire date.
             if ($before['status'] === 'terminated' && $data['status'] !== 'terminated' && isset($set['hire_date'])
                 && $before['hire_date'] && $before['hire_date'] < $data['hire_date'] && !$before['original_hire_date'] && empty($data['original_hire_date'])) {
                 $set['original_hire_date'] = $before['hire_date'];
-                $changes[] = ['field' => 'original_hire_date', 'label' => 'Original hire date', 'from' => '—', 'to' => $before['hire_date']];
+                $changes[] = ['field' => 'original_hire_date', 'label' => 'Original hire date', 'from' => '—', 'to' => self::day($before['hire_date'])];
                 $out['issues'][] = 'Looks like a rehire: the earlier hire date is kept as the original hire date';
             }
             // Birthday
@@ -514,6 +552,13 @@ final class Importer
             return count($ids) === 1 ? $ids[0] : null;
         };
         $personName = static fn ($target) => is_int($target) ? Employees::displayName(Employees::row($target)) : $planRows[$rowIndex[(int) substr($target, 4)]]['name'];
+        /** Add a change to a saved person's row, which may have looked unchanged until now. */
+        $addChange = static function (int $idx, string $field, string $from, string $to) use (&$planRows) {
+            $planRows[$idx]['changes'][] = ['field' => $field, 'label' => self::LABELS[$field] ?? self::FIELDS[$field][0], 'from' => $from, 'to' => $to];
+            if ($planRows[$idx]['action'] === 'unchanged') {
+                $planRows[$idx]['action'] = Employees::row((int) $planRows[$idx]['employee_id'])['verified_at'] && empty($planRows[$idx]['decision']['overwrite']) ? 'protected' : 'update';
+            }
+        };
 
         $supervisorMissing = 0;
         foreach (['supervisor' => ['supervisor_id', 'supervisor_ref', 'Supervisor'], 'dotted_line' => ['dotted_line_id', 'dotted_ref', 'Dotted-line manager']] as $f => [$col, $refKey, $label]) {
@@ -544,12 +589,41 @@ final class Importer
                 $planRows[$idx]['fields'][$col] = $name;
                 $current = $planRows[$idx]['employee_id'] ? Employees::row((int) $planRows[$idx]['employee_id'])[$col] : null;
                 if ($target !== $current && $planRows[$idx]['employee_id'] !== null) {
-                    $planRows[$idx]['changes'][] = ['field' => $col, 'label' => $label,
-                        'from' => $current ? Employees::displayName(Employees::row($current)) : '—', 'to' => $name];
-                    if ($planRows[$idx]['action'] === 'unchanged') {
-                        $planRows[$idx]['action'] = Employees::row((int) $planRows[$idx]['employee_id'])['verified_at'] && empty($planRows[$idx]['decision']['overwrite']) ? 'protected' : 'update';
-                    }
+                    $addChange($idx, $col, $current ? Employees::displayName(Employees::row($current)) : '—', $name);
                 }
+            }
+        }
+        // Several people sharing the supervisor's role: "Also reports to", names separated by semicolons
+        foreach (isset($columns['co_managers']) ? $parsed : [] as $p) {
+            $refs = array_filter(array_map('trim', preg_split('/[;,\n&]+|\s+and\s+/i', (string) ($p['raw']['co_managers'] ?? '')) ?: []));
+            $idx = $rowIndex[$p['row']] ?? null;
+            if (!$refs || $idx === null || !in_array($planRows[$idx]['action'], $kept, true)) {
+                continue;
+            }
+            $existing = $planRows[$idx]['employee_id'] ? (int) $planRows[$idx]['employee_id'] : null;
+            $supervisor = $planRows[$idx]['supervisor_ref'] ?? ($existing ? Employees::row($existing)['supervisor_id'] : null);
+            $targets = [];
+            foreach ($refs as $ref) {
+                $target = $findPerson($ref);
+                if ($target === null) {
+                    $planRows[$idx]['issues'][] = "Also reports to: “{$ref}” wasn’t found (or matches more than one person)";
+                } elseif ($target !== $supervisor && $target !== ($existing ?? 'row:' . $p['row']) && !in_array($target, $targets, true)) {
+                    $targets[] = $target;
+                }
+            }
+            if ($targets && !$supervisor) {
+                $planRows[$idx]['issues'][] = 'Also reports to needs a supervisor first (not imported)';
+                continue;
+            }
+            $current = $existing ? (Employees::coManagers()[$existing] ?? []) : [];
+            if (!$targets || (count($targets) === count($current) && !array_diff($targets, $current))) {
+                continue;
+            }
+            $planRows[$idx]['co_refs'] = $targets;
+            $names = implode(', ', array_map($personName, $targets));
+            $planRows[$idx]['fields']['co_managers'] = $names;
+            if ($existing) {
+                $addChange($idx, 'co_managers', implode(', ', array_map($personName, $current)) ?: '—', $names);
             }
         }
         foreach ($org['records']['properties'] ?? [] as $i => $rec) {
@@ -564,12 +638,34 @@ final class Importer
             $org['records']['properties'][$i]['manager_ref'] = $target;
             $current = $rec['id'] ? (Organization::get('properties', $rec['id'])['manager_id'] ?? null) : null;
             if ($target !== $current) {
-                $org['records']['properties'][$i]['changes'][] = ['field' => 'manager_id', 'from' => $current ? Employees::displayName(Employees::row($current)) : '—', 'to' => $personName($target)];
-                if ($rec['action'] === 'unchanged') {
-                    $org['records']['properties'][$i]['action'] = 'update';
-                    $org['counts']['unchanged']--;
-                    $org['counts']['update']++;
+                OrgSheets::addChange($org, 'properties', $i, 'manager_id', $current ? Employees::displayName(Employees::row($current)) : '—', $personName($target));
+            }
+        }
+        // Who oversees each legal entity and department. The cell lists everyone; a label it leaves out is kept.
+        foreach (array_keys(Organization::OVERSEEN) as $table) {
+            foreach ($org['records'][$table] ?? [] as $i => $rec) {
+                if (empty($rec['overseers']) || $rec['action'] === 'error') {
+                    continue;
                 }
+                $current = $rec['id'] ? (Organization::get($table, $rec['id'])['overseers'] ?? []) : [];
+                $labels = array_column($current, 'label', 'id');
+                $refs = [];
+                foreach ($rec['overseers'] as $o) {
+                    $target = $findPerson($o['name']);
+                    if ($target === null) {
+                        $org['records'][$table][$i]['issues'][] = 'Overseen by: “' . $o['name'] . '” wasn’t found on the People sheet or in Dwell Central';
+                    } else {
+                        $refs[$target] = ['ref' => $target, 'label' => $o['label'] ?? (is_int($target) ? ($labels[$target] ?? null) : null)];
+                    }
+                }
+                $refs = array_values($refs);
+                if (!$refs || array_map(static fn ($r) => [$r['ref'], $r['label']], $refs) === array_map(static fn ($o) => [$o['id'], $o['label']], $current)) {
+                    continue;
+                }
+                $org['records'][$table][$i]['overseer_refs'] = $refs;
+                $list = static fn (array $names) => implode(', ', array_map(static fn ($n) => $n[0] . ($n[1] ? ' (' . $n[1] . ')' : ''), $names)) ?: '—';
+                OrgSheets::addChange($org, $table, $i, 'overseers', $list(array_map(static fn ($o) => [$o['name'], $o['label']], $current)),
+                    $list(array_map(static fn ($r) => [$personName($r['ref']), $r['label']], $refs)));
             }
         }
 
@@ -579,7 +675,8 @@ final class Importer
             $terminate = array_map('intval', (array) ($decisions['terminate_missing'] ?? []));
             foreach (Employees::rows() as $r) {
                 if ($r['status'] !== 'terminated' && !isset($matchedIds[$r['id']])) {
-                    $missing[] = ['id' => $r['id'], 'code' => $r['code'], 'name' => Employees::displayName($r), 'terminate' => in_array($r['id'], $terminate, true)];
+                    $missing[] = ['id' => $r['id'], 'code' => $r['code'], 'name' => Employees::displayName($r), 'job_title' => $r['job_title'], 'term_date' => $r['term_date'],
+                        'terminate' => in_array($r['id'], $terminate, true)];
                 }
             }
         }
@@ -602,13 +699,17 @@ final class Importer
             'needs_review'       => $review,
             'supervisor_missing' => $supervisorMissing,
             'org_changes'        => $org['counts']['create'] + $org['counts']['update'],
+            'past_not_added'     => count(array_filter($planRows, static fn ($pr) => !empty($pr['past_not_added']))),
+            // Everyone applying this moves to Past employees: rows that say so, and the ticked people who aren't in the file.
+            'to_past'            => count(array_filter($planRows, static fn ($pr) => $pr['action'] === 'update' && ($pr['set']['status'] ?? null) === 'terminated'))
+                + count(array_filter($missing, static fn ($m) => $m['terminate'] && !$m['term_date'])), // an upcoming last day is kept
         ];
         $ready = $unresolved === 0 && $counts['ambiguous'] === 0;
-        $hashable = array_map(static fn ($pr) => [$pr['row'], $pr['action'], $pr['employee_id'], $pr['data'] ?? null, $pr['set'] ?? null, $pr['supervisor_ref'] ?? null, $pr['dotted_ref'] ?? null], $planRows);
+        $hashable = array_map(static fn ($pr) => [$pr['row'], $pr['action'], $pr['employee_id'], $pr['data'] ?? null, $pr['set'] ?? null, $pr['supervisor_ref'] ?? null, $pr['dotted_ref'] ?? null, $pr['co_refs'] ?? null], $planRows);
         $orgHash = [];
         foreach ($org['records'] as $table => $recs) {
             foreach ($recs as $rec) {
-                $orgHash[] = [$table, $rec['row'], $rec['action'], $rec['id'], $rec['input'], $rec['manager_ref'] ?? null];
+                $orgHash[] = [$table, $rec['row'], $rec['action'], $rec['id'], $rec['input'], $rec['manager_ref'] ?? null, $rec['links'], $rec['overseer_refs'] ?? null];
             }
         }
         $previous = Db::one("SELECT id, created_at, status FROM imports WHERE file_hash = ? AND id <> ? AND status = 'applied' ORDER BY id DESC LIMIT 1", [$imp['file_hash'], $imp['id']]);
@@ -633,7 +734,7 @@ final class Importer
             'decisions'   => $decisions,
             'hash'        => hash('sha256', Util::json([$hashable, $missing, $resolved, $orgHash])),
             'org'         => ['present' => $org['present'], 'records' => array_map(static fn ($recs) => array_map(static function ($r) {
-                unset($r['input']);
+                unset($r['input'], $r['links'], $r['overseers'], $r['overseer_refs']);
                 $r['changes'] = array_map(static fn ($c) => $c + ['label' => OrgSheets::LABELS[$c['field']] ?? $c['field']], $r['changes']);
                 return $r;
             }, $recs), $org['records']), 'counts' => $org['counts']],
@@ -692,7 +793,7 @@ final class Importer
             $status = match (true) {
                 $s === '' => 'active',
                 in_array($s, ['active', 'a', 'act', 'current', 'employed'], true) => 'active',
-                in_array($s, ['terminated', 'term', 'termed', 'inactive', 't', 'separated', 'former', 'former employee'], true) => 'terminated',
+                in_array($s, ['terminated', 'term', 'termed', 'inactive', 't', 'separated', 'former', 'former employee', 'past', 'past employee', 'left'], true) => 'terminated',
                 in_array($s, ['leave', 'on leave', 'loa', 'leave of absence'], true) => 'leave',
                 default => '?',
             };
@@ -735,11 +836,11 @@ final class Importer
             $data['classification'] = match (true) {
                 in_array($class, ['full time', 'full-time', 'fulltime', 'ft'], true) => 'full_time',
                 in_array($class, ['part time', 'part-time', 'parttime', 'pt'], true) => 'part_time',
-                in_array($class, ['vendor', 'contractor', 'independent contractor', '1099', 'contractor / vendor', 'contractor/vendor', 'contractor or vendor'], true) => 'contractor',
+                in_array($class, ['vendor', 'contractor', 'independent contractor', '1099', '1099 contractor', '1099 independent contractor', 'contractor / vendor', 'contractor/vendor', 'contractor or vendor'], true) => 'contractor',
                 in_array($class, ['temp', 'temporary', 'seasonal'], true) => 'temporary',
                 default => 'other',
             };
-        } elseif (preg_match('/^1099/', $company)) {
+        } elseif (preg_match('/\b1099\b/', $company)) {
             $data['classification'] = 'contractor';
         }
 
@@ -773,12 +874,17 @@ final class Importer
         if ($orig && $hire && $orig < $hire) {
             $data['original_hire_date'] = $orig;
         }
-        if ($term) {
+        if ($term && $status !== 'terminated' && $term < $today) {
+            $issues[] = 'Marked ' . lcfirst(Employees::STATUSES[$status]) . ', but the last day given (' . self::day($term) . ') has passed: that date isn’t imported. Check with HR';
+        } elseif ($term) {
             $data['term_date'] = $term;
-            if ($status === 'active') {
-                $issues[] = 'Marked active but has a term date ' . $term . ' (check with HR)';
-                unset($data['term_date']);
+            if ($term >= $today) {
+                $issues[] = 'Last day ' . self::day($term) . ': on the team through that day, then a past employee';
+                $data['status'] = $status = $status === 'terminated' ? 'active' : $status;
             }
+        }
+        if (!empty($raw['placement_note'])) {
+            $data['placement_note'] = (string) $raw['placement_note'];
         }
 
         // Birthday: month and day are kept; the year only checks plausibility (and is kept only if allowed)
@@ -846,6 +952,38 @@ final class Importer
         ];
     }
 
+    private static function day(string $date): string
+    {
+        return (new \DateTimeImmutable($date))->format('F j, Y');
+    }
+
+    /**
+     * Saved people whose name is nearly the one in this row: a letter or two different, a middle or second
+     * last name on only one side, or a shortened first name (Dan / Daniel). A guess for a person to settle.
+     * @return int[]
+     */
+    private static function similar(array $p, array $people): array
+    {
+        $found = [];
+        foreach ($people as $r) {
+            $saved = array_filter([Util::nameKey($r['first_name'] . ' ' . $r['last_name']), $r['preferred_name'] ? Util::nameKey($r['preferred_name'] . ' ' . $r['last_name']) : '']);
+            foreach (array_filter([$p['key'], $p['alt_key']]) as $a) {
+                foreach ($saved as $b) {
+                    $aw = explode(' ', $a);
+                    $bw = explode(' ', $b);
+                    [$fa, $fb, $la, $lb] = [$aw[0], $bw[0], end($aw), end($bw)];
+                    $close = min(strlen($a), strlen($b)) >= 8 && strlen($a) <= 200 && strlen($b) <= 200 && levenshtein($a, $b) <= 2;
+                    $partial = $fa === $fb && min(count($aw), count($bw)) >= 2 && (!array_diff($aw, $bw) || !array_diff($bw, $aw));
+                    $short = $la === $lb && min(strlen($fa), strlen($fb)) >= 3 && (str_starts_with($fa, $fb) || str_starts_with($fb, $fa));
+                    if ($close || $partial || $short) {
+                        $found[$r['id']] = (int) $r['id'];
+                    }
+                }
+            }
+        }
+        return array_values($found);
+    }
+
     /** "October", "Oct", "10" → 10 */
     private static function monthNumber(mixed $v): ?int
     {
@@ -870,6 +1008,7 @@ final class Importer
             'property_id'    => is_int($value) ? (Organization::get('properties', $value)['name'] ?? '?') : (string) $value,
             'department_id'  => is_int($value) ? (Organization::get('departments', $value)['name'] ?? '?') : (string) $value,
             'supervisor_id', 'dotted_line_id' => is_int($value) ? (Employees::row($value) ? Employees::displayName(Employees::row($value)) : '?') : (string) $value,
+            'term_date', 'hire_date', 'original_hire_date' => self::day((string) $value),
             default          => (string) $value,
         };
     }
@@ -931,6 +1070,7 @@ final class Importer
             $map = [];
             // The template's organization sheets first, so people can link to them
             [$orgCreated, $orgUpdated] = OrgSheets::apply($plan['_org'], $map);
+            $problems = OrgSheets::applyLinks($plan['_org'], $map);
             foreach ($plan['values'] as $v) {
                 $table = self::VALUE_TABLES[$v['kind']];
                 if ($v['status'] === 'new') {
@@ -967,54 +1107,82 @@ final class Importer
                     $set = array_map($fix, $pr['set'] ?? []);
                     if ($set) {
                         Employees::save(['id' => $pr['employee_id']] + $set, $source);
-                        $counts['updated']++;
                     }
+                    $counts['updated']++; // also when only who they report to changes, which is saved below
                     $ids[$pr['row']] = (int) $pr['employee_id'];
                 } elseif (in_array($pr['action'], ['unchanged', 'protected'], true)) {
                     $ids[$pr['row']] = (int) $pr['employee_id'];
                 }
             }
-            // Supervisors and dotted-line managers, once everyone exists
-            foreach (['supervisor_ref' => 'supervisor_id', 'dotted_ref' => 'dotted_line_id'] as $refKey => $col) {
-                foreach ($plan['_rows'] as $pr) {
-                    if (!isset($pr[$refKey], $ids[$pr['row']]) || $pr['action'] === 'protected') {
-                        continue;
-                    }
-                    $ref = $pr[$refKey];
-                    $target = is_int($ref) ? $ref : ($ids[(int) substr($ref, 4)] ?? null);
-                    $me = $ids[$pr['row']];
-                    if ($target && $target !== $me && Employees::row($me)[$col] !== $target) {
-                        try {
-                            Employees::save(['id' => $me, $col => $target], $source);
-                            $counts['supervisors'] += $col === 'supervisor_id' ? 1 : 0;
-                        } catch (AppError $e) {
-                            // e.g. a loop in the reporting chain; leave as is and report it
-                            $counts['supervisor_errors'][] = $pr['name'] . ': ' . $e->getMessage();
-                        }
+            $resolve = static fn ($ref) => is_int($ref) ? $ref : ($ids[(int) substr($ref, 4)] ?? null);
+            // Who reports to whom, once everyone exists. One change can depend on another (two people trading
+            // places would look like a loop halfway), so the ones that fail are tried again after the rest.
+            $links = [];
+            foreach ($plan['_rows'] as $pr) {
+                $me = $pr['action'] === 'protected' ? null : ($ids[$pr['row']] ?? null);
+                $in = [];
+                foreach (['supervisor_ref' => 'supervisor_id', 'dotted_ref' => 'dotted_line_id'] as $refKey => $col) {
+                    $target = isset($pr[$refKey]) ? $resolve($pr[$refKey]) : null;
+                    if ($me && $target && $target !== $me && Employees::row($me)[$col] !== $target) {
+                        $in[$col] = $target;
                     }
                 }
+                if ($me && !empty($pr['co_refs'])) {
+                    $in['co_manager_ids'] = array_values(array_filter(array_map($resolve, $pr['co_refs'])));
+                }
+                if ($in) {
+                    $links[] = [$pr['name'], ['id' => $me] + $in];
+                }
+            }
+            do {
+                $failed = [];
+                foreach ($links as [$name, $in]) {
+                    try {
+                        Employees::save($in, $source);
+                        $counts['supervisors'] += isset($in['supervisor_id']) ? 1 : 0;
+                    } catch (AppError $e) {
+                        $failed[] = [$name, $in, $e->getMessage()];
+                    }
+                }
+                $progress = count($failed) < count($links);
+                $links = array_map(static fn ($f) => [$f[0], $f[1]], $failed);
+            } while ($failed && $progress);
+            foreach ($failed as [$name, , $message]) {
+                $problems[] = $name . ' (who they report to): ' . $message;
             }
             // Property managers named on the Properties sheet
             foreach ($plan['_org']['records']['properties'] ?? [] as $rec) {
                 if (!isset($rec['manager_ref'], $map[$rec['ref']])) {
                     continue;
                 }
-                $ref = $rec['manager_ref'];
-                $managerId = is_int($ref) ? $ref : ($ids[(int) substr($ref, 4)] ?? null);
+                $managerId = $resolve($rec['manager_ref']);
                 $propertyId = (int) $map[$rec['ref']];
                 if ($managerId && (Organization::get('properties', $propertyId)['manager_id'] ?? null) !== $managerId) {
                     Organization::save('properties', ['id' => $propertyId, 'manager_id' => $managerId]);
                 }
             }
-            // People not in the file, if the administrator chose to mark them as former employees
+            // Who oversees each legal entity and department
+            foreach (array_keys(Organization::OVERSEEN) as $table) {
+                foreach ($plan['_org']['records'][$table] ?? [] as $rec) {
+                    if (!isset($rec['overseer_refs'], $map[$rec['ref']])) {
+                        continue;
+                    }
+                    $list = array_filter(array_map(static fn ($o) => ['id' => $resolve($o['ref']), 'label' => $o['label']], $rec['overseer_refs']), static fn ($o) => $o['id'] !== null);
+                    if ($list) {
+                        Organization::save($table, ['id' => (int) $map[$rec['ref']], 'overseers' => array_values($list)]);
+                    }
+                }
+            }
+            // People not in the file, if the administrator says they have left. The file doesn't say when, so
+            // their last day is left to confirm (one already on record is kept).
             foreach ($plan['missing'] as $m) {
                 if ($m['terminate']) {
-                    Employees::save(['id' => $m['id'], 'status' => 'terminated', 'term_date' => Time::today()], $source);
+                    Employees::save(['id' => $m['id'], 'status' => 'terminated'], $source);
                     $counts['terminated']++;
                 }
             }
 
-            $summary = $plan['summary'] + ['applied' => $counts, 'created_records' => $created];
+            $summary = $plan['summary'] + ['applied' => $counts, 'created_records' => $created, 'problems' => $problems];
             Db::update('imports', [
                 'status'     => 'applied',
                 'applied_at' => Time::nowDb(),
@@ -1024,7 +1192,7 @@ final class Importer
                 'rows_json'  => null, // the personnel rows are not kept
             ], 'id = :id', ['id' => $imp['id']]);
             Audit::log('import_apply', 'import', (int) $imp['id'], sprintf(
-                'Applied import of %s: %d added, %d updated, %d marked former; %d organization records added, %d updated',
+                'Applied import of %s: %d added, %d updated, %d moved to Past employees; %d organization records added, %d updated',
                 $imp['file_name'], $counts['created'], $counts['updated'], $counts['terminated'], $orgCreated, $orgUpdated
             ), $summary);
             return $summary;

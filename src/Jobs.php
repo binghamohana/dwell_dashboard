@@ -8,6 +8,7 @@ use Dwell\Core\Mailer;
 use Dwell\Core\RateLimit;
 use Dwell\Core\Settings;
 use Dwell\Core\Time;
+use Dwell\Employees\Separations;
 use Dwell\Import\Importer;
 use Dwell\Notifications\Notifier;
 
@@ -17,6 +18,7 @@ final class Jobs
     public static function run(): array
     {
         Settings::set('cron_last_run', Time::nowDb());
+        Separations::settle(); // people whose last day has passed (every request does this too)
         $daily = Notifier::runDaily();
         [$sent, $failed] = Mailer::sendDue();
         $alerted = Notifier::alertFailures();

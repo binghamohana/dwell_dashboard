@@ -15,7 +15,8 @@ use Dwell\Org\Organization;
 
 /**
  * Birthdays and work anniversaries. Events exist only for people who are Active and whose
- * dates are confirmed: a missing or "needs review" date never produces an event.
+ * dates are confirmed: a missing or "needs review" date never produces an event. When someone's
+ * last day is known, nothing after it is celebrated.
  */
 final class Celebrations
 {
@@ -25,10 +26,10 @@ final class Celebrations
     public static function exclusion(array $r): ?string
     {
         if ($r['status'] !== 'active') {
-            return $r['status'] === 'leave' ? 'On leave' : 'Former employee';
+            return $r['status'] === 'leave' ? 'On leave' : 'Past employee';
         }
         if (!Settings::get('celebrate_contractors') && Employees::isContractor($r)) {
-            return 'Contractor / vendor (not celebrated, see Settings)';
+            return '1099 contractor (not celebrated, see Settings)';
         }
         return null;
     }
@@ -47,8 +48,12 @@ final class Celebrations
             if (($only !== null && !isset($only[$r['id']])) || self::exclusion($r) !== null) {
                 continue;
             }
+            $until = $r['term_date'] && $r['term_date'] < $to ? $r['term_date'] : $to;
+            if ($until < $from) {
+                continue;
+            }
             if ($r['celebrate_birthday'] && $r['birthday_status'] === 'ok' && $r['birth_month'] && $r['birth_day']) {
-                foreach (Rules::birthdayDates($r['birth_month'], $r['birth_day'], $from, $to, $rule) as $d) {
+                foreach (Rules::birthdayDates($r['birth_month'], $r['birth_day'], $from, $until, $rule) as $d) {
                     if ($r['hire_date'] && $d < $r['hire_date']) {
                         continue; // not yet on the team
                     }
@@ -57,7 +62,7 @@ final class Celebrations
             }
             $start = Rules::serviceStart($r);
             if ($r['celebrate_anniversary'] && $r['hire_status'] === 'ok' && $start) {
-                foreach (Rules::anniversaryDates($start, $from, $to, $rule) as $a) {
+                foreach (Rules::anniversaryDates($start, $from, $until, $rule) as $a) {
                     if ($r['hire_date'] && $a['date'] < $r['hire_date']) {
                         continue;
                     }
@@ -107,7 +112,7 @@ final class Celebrations
                     continue 2;
                 }
             }
-            if (!empty($f['property_id']) && $r['property_id'] !== (int) $f['property_id'] && !in_array((int) $f['property_id'], $extra[$r['id']] ?? [], true)) {
+            if (!empty($f['property_id']) && !array_intersect(Organization::propertyGroup((int) $f['property_id']), array_merge([$r['property_id']], $extra[$r['id']] ?? []))) {
                 continue;
             }
             if (!empty($f['brand_id']) && Employees::brandId($r) !== (int) $f['brand_id']) {
@@ -226,6 +231,7 @@ final class Celebrations
 
         return [
             'active'               => count($active),
+            'contractors'          => $count(static fn ($r) => Employees::isContractor($r)),
             'birthdays_month'      => count(array_filter($monthEvents, static fn ($e) => $e['type'] === 'birthday')),
             'anniversaries_month'  => count(array_filter($monthEvents, static fn ($e) => $e['type'] === 'anniversary')),
             'next_7'               => count($next7),
@@ -236,8 +242,14 @@ final class Celebrations
             'no_owner'             => $count(static fn ($r) => Employees::owner($r)['id'] === null),
             'no_owner_next_30'     => $noOwnerSoon,
             'no_supervisor'        => $count(static fn ($r) => !$r['supervisor_id']),
+            'supervisor_left'      => $count(static fn ($r) => ($rows[$r['supervisor_id'] ?? 0]['status'] ?? null) === 'terminated'),
             'excluded'             => $count(static fn ($r) => self::exclusion($r) !== null),
             'month'                => Time::monthName($today),
-        ];
+        ] + (Access::can($user, 'people.all') ? [
+            // Where people belong, and who has left: for people who may see everyone
+            'placement'            => count(array_filter($people, static fn ($r) => $r['status'] !== 'terminated' && $r['placement_note'])),
+            'leaving'              => count(array_filter($people, static fn ($r) => $r['status'] !== 'terminated' && $r['term_date'])),
+            'last_day_missing'     => count(array_filter($people, static fn ($r) => $r['status'] === 'terminated' && !$r['term_date'])),
+        ] : []);
     }
 }

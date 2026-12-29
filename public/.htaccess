@@ -1,5 +1,4 @@
-# Apache settings for the web folder (used when AllowOverride permits; the
-# same rules are in docs/apache-dash.conf for servers that disable .htaccess).
+# Apache settings for the web folder. They need "AllowOverride All" (docs/DEPLOYMENT.md, step 5).
 Options -Indexes
 DirectoryIndex index.php
 
@@ -11,6 +10,13 @@ DirectoryIndex index.php
   <FilesMatch "\.php$">
     Header set X-Robots-Tag "noindex, nofollow"
   </FilesMatch>
+</IfModule>
+
+# Room for scanned documents (people with access to separation records can upload up to 20 MB).
+# When PHP runs as FPM instead of an Apache module, .user.ini does the same.
+<IfModule php_module>
+  php_value upload_max_filesize 20M
+  php_value post_max_size 24M
 </IfModule>
 
 # Never serve dotfiles

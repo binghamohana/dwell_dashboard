@@ -26,6 +26,48 @@
     return html;
   };
 
+  /** Legal entities people can work for (not the ones kept only as business records). */
+  DC.employers = function () { return S.lists.entities.filter(function (e) { return !e.business_only; }); };
+  DC.typeOptions = function (selected) {
+    return DC.options([{ id: 'employee', name: 'Employees' }, { id: 'contractor', name: '1099 contractors' }], selected, 'Everyone');
+  };
+  /** The filters the directory, org chart and people records share. A property group includes the properties in it. */
+  DC.matchesPerson = function (p, f) {
+    if (f.entity_id && (!p.entity || p.entity.id !== +f.entity_id)) return false;
+    if (f.department_id && (!p.department || p.department.id !== +f.department_id)) return false;
+    if (f.type && p.is_contractor !== (f.type === 'contractor')) return false;
+    if (f.property_id) {
+      var pr = p.property && DC.byId(S.lists.properties, p.property.id);
+      if (!pr || (pr.id !== +f.property_id && pr.parent_id !== +f.property_id)) return false;
+    }
+    return true;
+  };
+
+  /**
+   * What someone leads: companies, divisions, then places. What follows from something already listed is left out
+   * (a property inside their property, their own company's office or division). Always empty for roles that aren't
+   * told who oversees what.
+   */
+  DC.oversees = function (id) {
+    var L = S.lists;
+    var on = function (x) { return x.is_active !== false; };
+    var role = function (o) { return ((o && o.overseers) || []).filter(function (x) { return x.id === id; })[0]; };
+    var line = function (o) {
+      var r = role(o);
+      return o.name + (r.label ? ' (' + r.label + ')' : (o.overseers.length > 1 ? ' (jointly)' : ''));
+    };
+    var out = L.entities.filter(function (e) { return on(e) && role(e); }).map(line);
+    L.departments.forEach(function (d) {
+      if (on(d) && role(d) && (role(d).label || !role(DC.byId(L.entities, d.entity_id)))) out.push(line(d));
+    });
+    var led = out.length;
+    L.properties.forEach(function (pr) {
+      var group = DC.byId(L.properties, pr.parent_id);
+      if (on(pr) && pr.manager_id === id && !(group && group.manager_id === id) && !(pr.kind === 'office' && led)) out.push(pr.name);
+    });
+    return out;
+  };
+
   /** Round avatar: approved photo, else initials on the person's company color. */
   DC.avatar = function (p, size) {
     var c = DC.brandColor(p);
@@ -95,6 +137,7 @@
     S.perms = res.permissions; S.lists = res.lists; S.today = res.today; S.tz = res.timezone; S.mode = res.mode;
     S.classifications = res.classifications; S.statuses = res.statuses; S.issueLabels = res.issue_labels; S.roles = res.roles;
     S.storeBirthYear = res.store_birth_year;
+    S.separationTypes = res.separation_types || {}; S.uploadMax = res.upload_max || 0;
     DC.csrf = res.csrf;
   }
   DC.refreshMe = function () { return DC.get('me').then(function (res) { applyMe(res); updateShell(); }); };
@@ -177,6 +220,7 @@
     var items = [];
     if (DC.can('celebrations.view')) items.push(['dashboard', 'Dashboard', 'home']);
     items.push(['org', 'Org chart', 'tree'], ['people', 'Directory', 'users']);
+    if (DC.can('people.all')) items.push(['past', 'Past employees', 'out']);
     if (DC.can('celebrations.view')) items.push(['celebrations', 'Celebrations', 'cal']);
     if (DC.can('entities.view')) items.push(['entities', 'Entities', 'briefcase']);
     var admin = [];

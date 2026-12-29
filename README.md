@@ -15,11 +15,20 @@ Resources).
 - **Dashboard:** active team members, birthdays and work anniversaries this month, the next 7 and 30
   days, missing or unconfirmed dates, celebrations without an owner, and the upcoming list with each
   reminder's status.
-- **Org chart:** an interactive, zoomable map by company (Dwell Communities, 58 Place), by property,
-  or by reporting line. Expand, collapse, search, filter; click anyone for their profile.
+- **Org chart:** an interactive, zoomable map by structure (legal entities, divisions, locations), by
+  reporting line (shared leadership included) or by location. Each card keeps employer, department, where
+  someone works, who they report to and what they oversee apart. Expand, collapse, search, filter; click
+  anyone for their profile.
 - **Directory** and **profiles:** photo, title, property, department, company, supervisor, reports,
-  birthday (month and day only), hire date and years of service, who celebrates them.
+  birthday (month and day only), hire date and years of service, who celebrates them. 1099 contractors
+  are marked and can be filtered.
 - **Celebrations calendar:** month grid or list with filters; mark celebrations planned or done.
+
+**For executives and administrators**
+- **Past employees:** people who leave are archived with their previous title, division, location, manager
+  and dates, never deleted. A last day set ahead takes effect by itself; one nobody knows stays flagged.
+- **Separation records**, only for those given access: resigned, terminated or contract completed, notes,
+  and documents such as letters and agreements. Every opened document is logged.
 
 **For executives and administrators given entity access**
 - **Entities:** an interactive ownership map (companies, LLCs, people and outside owners; entities
@@ -67,12 +76,13 @@ MariaDB 10.11, and on PHP 8.4 with MySQL 8.4.
 ```
 public/            the only web-visible folder (published at /dash)
   index.php        the app page            api.php      JSON API (every action + its permission)
-  photo.php        private staff photos    google.php   Google sign-in
+  photo.php        private staff photos    document.php confidential employee documents
+  google.php       Google sign-in
   assets/          CSS, JavaScript, fonts, vendored jQuery 3.7.1 and d3 7.9.0
 src/
   Core/            sign-in, access control, settings, database, mail outbox, audit, users
   Org/             companies, legal entities, properties, departments (shared by all modules)
-  Employees/       records, celebration owners, photos
+  Employees/       records, celebration owners, photos, separations, documents
   Celebrations/    date rules, events, dashboard figures
   Notifications/   daily check, monthly/advance/day-of emails, alerts, previews
   Import/          .xlsx/.csv reader and import with preview/approval
@@ -82,7 +92,7 @@ lib/PHPMailer/     PHPMailer 6.12 (bundled)
 config/            config.sample.php → config.php (not in Git)
 sql/schema.sql     tables
 bin/               install.php, cron.php, check.php, admin.php, backup.sh
-storage/           logs, photos, backups (not web-visible, not in Git)
+storage/           logs, photos, employee documents, backups (not web-visible, not in Git)
 tests/             run.php (acceptance tests), seed-demo.php (fictional demo data)
 tools/             make_template.py (regenerates the setup workbook; Python 3 + openpyxl)
 ```

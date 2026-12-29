@@ -20,7 +20,7 @@
       'Fill it in, upload it here, review, apply. You can upload it again later to make changes.</p>' +
       '<a class="btn btn-sm btn-ghost" href="assets/templates/Dwell-Central-template.xlsx" download>' + DC.icon('file') + 'Download the template (.xlsx)</a></div>');
     $main.append($drop, '<p class="small muted" style="margin:12px 2px 0">Recognized columns include Employee Name (or First/Last Name), Employee ID, Work Email, Job Title, Department, Status, Company, Division / Property, Hire Date, ' +
-      'Original Hire Date, Term Date, Classification, Birthday and Supervisor. Other columns are ignored.</p>', $past);
+      'Original Hire Date, Last Day, Classification, Birthday, Supervisor and Also Reports To. Other columns are ignored.</p>', $past);
 
     function upload(file) {
       if (!file) return;
@@ -43,7 +43,7 @@
         var applied = s.applied || null;
         return '<div class="list-item' + (i.status === 'preview' ? ' clickable' : '') + '" data-id="' + i.id + '"><div class="li-body"><div class="li-main">' + esc(i.file_name) + (i.sheet ? ' <span class="muted" style="font-weight:400">· ' + esc(i.sheet) + '</span>' : '') + '</div>' +
           '<div class="li-sub">' + esc(DC.date.stamp(i.created_at, S.tz)) + (i.user_name ? ' · ' + esc(i.user_name) : '') +
-          (applied ? ' · ' + applied.created + ' added, ' + applied.updated + ' updated' + (applied.terminated ? ', ' + applied.terminated + ' marked former' : '') : '') + '</div></div>' +
+          (applied ? ' · ' + applied.created + ' added, ' + (applied.updated + applied.terminated) + ' updated' + (s.to_past || applied.terminated ? ' (' + (s.to_past || applied.terminated) + ' to Past employees)' : '') : '') + '</div></div>' +
           '<span class="badge ' + (i.status === 'applied' ? 'ok' : i.status === 'preview' ? 'info' : 'outline') + '">' + esc({ applied: 'Applied', preview: 'Waiting for review', discarded: 'Discarded' }[i.status]) + '</span></div>';
       }).join('') + '</div>');
       $l.on('click', '.clickable', function () { location.hash = '#/admin/import/' + $(this).data('id'); });
@@ -134,7 +134,8 @@
       // 3. Rows
       var rows = plan.rows;
       var groups = {
-        changes: rows.filter(function (r) { return ['create', 'update', 'protected', 'ambiguous', 'error'].indexOf(r.action) !== -1; }),
+        // People who need a choice come first; everyone else stays in the file's order.
+        changes: rows.filter(function (r) { return r.action === 'ambiguous'; }).concat(rows.filter(function (r) { return ['create', 'update', 'protected', 'error'].indexOf(r.action) !== -1; })),
         review: rows.filter(function (r) { return (r.issues || []).length && r.action !== 'skip'; }),
         unchanged: rows.filter(function (r) { return r.action === 'unchanged'; }),
         skipped: rows.filter(function (r) { return ['skip', 'duplicate'].indexOf(r.action) !== -1; })
@@ -143,6 +144,8 @@
         ['create', 'update', 'protected', 'ambiguous', 'unchanged', 'skip', 'error'].filter(function (k) { return s[k] || k === 'create' || k === 'update'; }).map(function (k) {
           return '<div class="summary-chip ' + k + '"><b>' + (s[k] || 0) + '</b><span>' + esc({ create: 'New people', update: 'Updates', protected: 'Protected (verified)', ambiguous: 'Need a choice', unchanged: 'No change', skip: 'Skipped', error: 'Errors' }[k]) + '</span></div>';
         }).join('') + (s.needs_review ? '<div class="summary-chip protected"><b>' + s.needs_review + '</b><span>Dates to review later</span></div>' : '') + '</div>' +
+        (s.protected ? '<div class="alert alert-warn">' + DC.icon('shield') + '<span>' + DC.plural(s.protected, 'verified record') + ' won’t change without your approval. Check the changes below, then approve them one by one or together.</span>' +
+          '<button type="button" class="btn btn-sm btn-ghost js-approve-all">Approve all ' + s.protected + '</button></div>' : '') +
         '<div class="tabs">' + [['changes', 'Changes'], ['review', 'With notes'], ['unchanged', 'No change'], ['skipped', 'Skipped']].map(function (t) {
           return '<button type="button" data-tab="' + t[0] + '" class="' + (tab === t[0] ? 'is-on' : '') + '">' + t[1] + ' (' + groups[t[0]].length + ')</button>';
         }).join('') + '</div>';
@@ -162,7 +165,7 @@
           if (r.issues && r.issues.length) det += '<ul class="issues">' + r.issues.map(function (i) { return '<li>' + esc(i) + '</li>'; }).join('') + '</ul>';
           var ctrl = '';
           if (r.action === 'protected' || (r.action === 'update' && dec.overwrite)) ctrl = '<label class="check small"><input type="checkbox" class="js-overwrite"' + (dec.overwrite ? ' checked' : '') + '> Approve changes</label>';
-          if (r.action === 'ambiguous') ctrl = '<select class="select js-match" style="min-height:34px;font-size:13.5px"><option value="">Who is this?</option>' + r.candidates.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name + ' (' + c.code + ')') + '</option>'; }).join('') + '<option value="new">A different person (create new)</option></select>';
+          if (r.action === 'ambiguous') ctrl = '<select class="select js-match" style="min-height:34px;font-size:13.5px"><option value="">Who is this?</option>' + r.candidates.map(function (c) { return '<option value="' + c.id + '">' + esc((r.similar ? 'Same person: ' : '') + c.name + ' (' + c.code + (c.past ? ', past employee' : '') + ')') + '</option>'; }).join('') + '<option value="new">A different person (add them)</option></select>';
           if ((r.action === 'create' || r.action === 'update') && !dec.overwrite) ctrl = '<label class="check small"><input type="checkbox" class="js-skip"> Skip</label>';
           if (r.action === 'skip' && dec.skip) ctrl = '<label class="check small"><input type="checkbox" class="js-skip" checked> Skip</label>';
           if (r.action === 'duplicate') ctrl = '<button type="button" class="btn btn-xs btn-ghost js-separate">Different person</button>';
@@ -175,23 +178,26 @@
       // 4. Not in file
       if (plan.missing.length) {
         h += '<div class="panel"><div class="step-title">Current team members not in this file</div><p class="panel-sub" style="margin:4px 0 12px">' +
-          'Only tick people who have actually left: if this file covers only part of the organization, everyone else appears here too. Ticked people become former employees (history is kept).</p><div class="check-grid">' +
-          plan.missing.map(function (m) { return '<label class="check"><input type="checkbox" class="js-term" value="' + m.id + '"' + (m.terminate ? ' checked' : '') + '> ' + esc(m.name) + '</label>'; }).join('') + '</div></div>';
+          'Only tick people who have actually left: if this file covers only part of the organization, everyone else appears here too. Ticked people move to Past employees with their history. No last day is filled in; it’s marked “to confirm” until someone adds it.</p><div class="check-grid wide">' +
+          plan.missing.map(function (m) {
+            return '<label class="check"><input type="checkbox" class="js-term" value="' + m.id + '"' + (m.terminate ? ' checked' : '') + '> <span>' + esc(m.name) + (m.job_title ? '<br><span class="field-hint">' + esc(m.job_title) + '</span>' : '') +
+              (m.term_date ? '<br><span class="field-hint">Last day ' + esc(DC.date.full(m.term_date)) + '</span>' : '') + '</span></label>';
+          }).join('') + '</div></div>';
       }
-      h += '<div class="panel"><label class="check"><input type="checkbox" class="js-incterm"' + (decisions.include_terminated ? ' checked' : '') + '> <span><strong>Also import former employees who aren’t in Dwell Central yet</strong><br><span class="field-hint">Usually unnecessary: keeping less personal data is safer. Former employees already in Dwell Central are always updated.</span></span></label></div>';
+      h += '<div class="panel"><label class="check"><input type="checkbox" class="js-incterm"' + (decisions.include_terminated ? ' checked' : '') + '> <span><strong>Also add past employees who aren’t in Dwell Central yet' + (s.past_not_added ? ' (' + s.past_not_added + ' in this file)' : '') + '</strong><br><span class="field-hint">Past employees already in Dwell Central are always updated. Add the others only if you want to keep a record of them.</span></span></label></div>';
 
       // Apply bar
       var ready = plan.ready;
       var willChange = s.create + s.update + s.terminate_missing + (s.org_changes || 0);
       h += '<div class="sticky-bar"><div class="msg">' + (ready
-        ? (willChange ? '<strong>Ready.</strong> ' + (s.org_changes ? DC.plural(s.org_changes, 'organization record') + ', ' : '') + DC.plural(s.create, 'new person', 'new people') + ', ' + DC.plural(s.update, 'update') + (s.terminate_missing ? ', ' + s.terminate_missing + ' marked former' : '') + '. Nothing is saved until you apply.' : 'Nothing to change.')
+        ? (willChange ? '<strong>Ready.</strong> ' + (s.org_changes ? DC.plural(s.org_changes, 'organization record') + ', ' : '') + DC.plural(s.create, 'new person', 'new people') + ', ' + DC.plural(s.update + s.terminate_missing, 'update') + (s.to_past ? ' (' + s.to_past + ' to Past employees)' : '') + '. Nothing is saved until you apply.' : 'Nothing to change.')
         : '<strong>Choices needed:</strong> ' + [s.values_unresolved ? DC.plural(s.values_unresolved, 'value') + ' to match' : '', s.ambiguous ? DC.plural(s.ambiguous, 'person', 'people') + ' to identify' : ''].filter(Boolean).join(' and ') + '.') +
         '</div><button type="button" class="btn btn-ghost js-discard">Discard</button><button type="button" class="btn js-apply"' + (ready && willChange ? '' : ' disabled') + '>Apply import</button></div>';
       $body.html(h);
     }
 
     function fieldLabel(k) {
-      return { dotted_line_id: 'Dotted line', work_email: 'Email', job_title: 'Title', department_id: 'Department', entity_id: 'Entity', property_id: 'Property', status: 'Status', term_date: 'Term date', hire_date: 'Hired',
+      return { dotted_line_id: 'Dotted line', co_manager_ids: 'Also reports to', placement_note: 'Placement to confirm', work_email: 'Email', job_title: 'Title', department_id: 'Department', entity_id: 'Employer', property_id: 'Location', status: 'Status', term_date: 'Last day', hire_date: 'Hired',
         original_hire_date: 'Originally hired', classification: 'Type', birthday: 'Birthday', hr_id: 'Employee ID', supervisor_id: 'Supervisor' }[k] || k;
     }
 
@@ -232,6 +238,11 @@
     });
     $body.on('click', '[data-tab]', function () { tab = $(this).data('tab'); render(); });
     $body.on('change', '.js-overwrite', function () { rowDecision($(this).closest('tr').data('row'), { overwrite: this.checked || null }); });
+    $body.on('click', '.js-approve-all', function () {
+      decisions.rows = decisions.rows || {};
+      plan.rows.forEach(function (r) { if (r.action === 'protected') decisions.rows[r.row] = $.extend({}, decisions.rows[r.row] || {}, { overwrite: true }); });
+      refresh();
+    });
     $body.on('change', '.js-skip', function () { rowDecision($(this).closest('tr').data('row'), { skip: this.checked || null }); });
     $body.on('change', '.js-match', function () { rowDecision($(this).closest('tr').data('row'), { match: this.value === 'new' ? 'new' : (+this.value || null) }); });
     $body.on('click', '.js-separate', function () { rowDecision($(this).closest('tr').data('row'), { match: 'new' }); });
@@ -249,8 +260,8 @@
       var s = plan.summary;
       DC.confirm({
         title: 'Apply this import?',
-        html: '<p style="margin:0 0 10px;color:var(--ink-2)">This will ' + (s.org_changes ? 'add or update ' + DC.plural(s.org_changes, 'organization record') + ', ' : '') + 'add ' + DC.plural(s.create, 'person', 'people') + ' and update ' + DC.plural(s.update, 'record') +
-          (s.terminate_missing ? ', and mark ' + s.terminate_missing + ' as former employees' : '') + '. Every change is recorded in the audit log.</p>' +
+        html: '<p style="margin:0 0 10px;color:var(--ink-2)">This will ' + (s.org_changes ? 'add or update ' + DC.plural(s.org_changes, 'organization record') + ', ' : '') + 'add ' + DC.plural(s.create, 'person', 'people') + ' and update ' + DC.plural(s.update + s.terminate_missing, 'record') + '.' +
+          (s.to_past ? ' <strong>' + DC.plural(s.to_past, 'person moves', 'people move') + ' to Past employees.</strong> Their records are kept.' : '') + ' Every change is recorded in the audit log.</p>' +
           (s.protected ? '<p class="small muted" style="margin:0">' + DC.plural(s.protected, 'verified record') + ' will be left as they are.</p>' : ''),
         ok: 'Apply import'
       }).then(function (ok) {
@@ -258,9 +269,13 @@
         var $b = $body.find('.js-apply');
         DC.busy($b, DC.post('import.apply', { id: id, decisions: decisions, hash: plan.hash }), 'Applying…').then(function (r) {
           var a = r.summary.applied;
-          DC.toast('Import applied: ' + a.created + ' added, ' + a.updated + ' updated' + (a.terminated ? ', ' + a.terminated + ' marked former' : '') + (a.org_created || a.org_updated ? '; ' + (a.org_created + a.org_updated) + ' organization records' : '') + '.');
-          DC.refreshMe();
-          location.hash = '#/admin/people';
+          DC.toast('Import applied: ' + a.created + ' added, ' + (a.updated + a.terminated) + ' updated' + (r.summary.to_past ? ' (' + r.summary.to_past + ' to Past employees)' : '') + (a.org_created || a.org_updated ? '; ' + (a.org_created + a.org_updated) + ' organization records' : '') + '.');
+          var problems = r.summary.problems || [];
+          DC.refreshMe().then(function () { location.hash = '#/admin/people'; });
+          if (problems.length) {
+            DC.dialog({ title: 'Applied, except for this', eyebrow: 'Please check', body: '<p style="margin:0 0 10px;color:var(--ink-2)">Everything else was saved. These need a person to decide:</p><ul class="issues" style="font-size:14px">' +
+              problems.map(function (x) { return '<li style="padding:4px 0">' + esc(x) + '</li>'; }).join('') + '</ul>' });
+          }
         }).catch(function (err) {
           if (err.status === 409 && err.data && err.data.plan) { plan = err.data.plan; render(); }
           DC.fail(err);

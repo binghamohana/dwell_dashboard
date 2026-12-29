@@ -14,6 +14,7 @@ use Dwell\Core\Db;
 use Dwell\Core\Settings;
 use Dwell\Core\Time;
 use Dwell\Employees\Employees;
+use Dwell\Employees\Separations;
 use Dwell\Org\Organization;
 
 if (!\Dwell\Core\App::config('debug')) {
@@ -27,7 +28,7 @@ $now = Time::nowDb();
 $admin = Db::value("SELECT id FROM users WHERE email = 'admin@example.com'");
 if (!$admin) {
     $admin = Db::insert('users', ['email' => 'admin@example.com', 'name' => 'Avery Admin', 'role' => 'system_admin', 'password_hash' => Auth::hashPassword('dwell-demo-2026'),
-        'alerts' => 1, 'org_report' => 1, 'created_at' => $now, 'updated_at' => $now]);
+        'alerts' => 1, 'org_report' => 1, 'separation_access' => 'edit', 'created_at' => $now, 'updated_at' => $now]);
 }
 Auth::actAs(Db::one('SELECT * FROM users WHERE id = ?', [$admin]));
 
@@ -41,17 +42,18 @@ $place = $brands['58 Place'] ?? Organization::save('brands', ['name' => '58 Plac
 $ent = [
     'dwell' => Organization::save('entities', ['name' => 'Dwell Communities, LLC', 'kind' => 'employer', 'brand_id' => $dwell]),
     'place' => Organization::save('entities', ['name' => '58 Place, LLC', 'kind' => 'employer', 'brand_id' => $place]),
+    'renew' => Organization::save('entities', ['name' => 'Foundry Renewal, Inc.', 'kind' => 'employer']),
     '1099'  => Organization::save('entities', ['name' => 'Independent contractors (1099)', 'kind' => 'contractor']),
 ];
 $prop = [];
 foreach ([
     ['Corporate Office', 'office', $dwell], ['Maple Commons', 'property', $dwell], ['Riverside Lofts', 'property', $dwell],
-    ['Oak Hill Apartments', 'property', $dwell], ['The Foundry', 'property', $place], ['Parkview Flats', 'property', $place], ['Landscape Crew', 'team', $dwell],
+    ['Riverside Annex', 'property', $dwell], ['Oak Hill Apartments', 'property', $dwell], ['The Foundry', 'property', $place], ['Parkview Flats', 'property', $place], ['Landscape Crew', 'team', $dwell],
 ] as [$name, $kind, $brand]) {
     $prop[$name] = Organization::save('properties', ['name' => $name, 'kind' => $kind, 'brand_id' => $brand]);
 }
 $dept = [];
-foreach (['Leadership', 'Property Management', 'Maintenance', 'Leasing', 'Accounting', 'Landscape'] as $d) {
+foreach (['Leadership', 'Property Management', 'Maintenance', 'Leasing', 'Accounting', 'Landscape', 'Renovations'] as $d) {
     $dept[$d] = Organization::save('departments', ['name' => $d]);
 }
 
@@ -98,6 +100,15 @@ $people = [
     ['mt7', 'Calvin', 'Reed', null, 'HVAC Technician', 'Riverside Lofts', 'Maintenance', '1099', null, $hire(1, 30), 44, ['classification' => 'contractor']],
     ['hr', 'Rosa', 'Delgado', null, 'People & Culture Manager', 'Corporate Office', 'Leadership', 'dwell', 'coo', $hire(3, 7), 18],
     ['new', 'Imani', 'Carter', null, 'Leasing Consultant', 'Riverside Lofts', 'Leasing', 'dwell', null, Time::addDays($today, 6), 62],
+    ['mt8', 'Dominic', 'Shaw', null, 'Maintenance Technician', 'Riverside Annex', 'Maintenance', 'dwell', 'mt3', $hire(2, 50), 210],
+    ['rn1', 'Ingrid', 'Sorensen', null, 'Renovation Director', 'Corporate Office', 'Renovations', 'place', 'ceo', $hire(3, 90), 130],
+    ['rn2', 'Caleb', 'Whitaker', null, 'Renovation Project Manager', 'Corporate Office', 'Renovations', 'place', 'ceo', $hire(1, 110), 77],
+    ['fr1', 'Yusuf', 'Rahman', null, 'Program Manager', 'The Foundry', 'Property Management', 'renew', 'cfo', $hire(2, 140), 55],
+    ['fr2', 'Paige', 'Donnelly', null, 'Program Coordinator', 'Maple Commons', 'Property Management', 'renew', 'cfo', $hire(1, 40), 66],
+    ['lv1', 'Oscar', 'Nilsen', null, 'Leasing Consultant', 'Maple Commons', 'Leasing', 'dwell', 'pm1', $hire(4, 75), 180],
+    ['pa1', 'Gloria', 'Santos', null, 'Assistant Property Manager', 'Oak Hill Apartments', 'Property Management', 'dwell', 'pm3', $hire(6, 200), 190],
+    ['pa2', 'Trevor', 'Blaine', null, 'Painter', 'The Foundry', 'Maintenance', '1099', 'pm4', $hire(2, 300), null, ['classification' => 'contractor']],
+    ['rh1', 'Nadia', 'Kowalski', null, 'Bookkeeper', 'Corporate Office', 'Accounting', 'dwell', 'ctrl', $hire(5, 100), 240],
 ];
 
 $ids = [];
@@ -129,6 +140,31 @@ foreach (['Maple Commons' => 'pm1', 'Riverside Lofts' => 'pm2', 'Oak Hill Apartm
     Db::update('properties', ['manager_id' => $ids[$k]], 'id = :id', ['id' => $prop[$pn]]);
 }
 Employees::save(['id' => $ids['hr'], 'dotted_line_id' => $ids['cfo']], 'demo data');
+
+// How it fits together: who oversees each company, a division inside one, a property group, joint managers.
+Organization::save('entities', ['id' => $ent['dwell'], 'name' => 'Dwell Communities, LLC', 'kind' => 'employer', 'brand_id' => $dwell,
+    'overseers' => [['id' => $ids['ceo']], ['id' => $ids['coo']], ['id' => $ids['cfo']]]]);
+Organization::save('entities', ['id' => $ent['place'], 'name' => '58 Place, LLC', 'kind' => 'employer', 'brand_id' => $place,
+    'oversight_entity_id' => $ent['dwell'], 'overseers' => [['id' => $ids['vp58']]]]);
+Organization::save('entities', ['id' => $ent['renew'], 'name' => 'Foundry Renewal, Inc.', 'kind' => 'employer', 'overseers' => [['id' => $ids['cfo']]]]);
+Organization::save('departments', ['id' => $dept['Renovations'], 'name' => 'Renovations', 'entity_id' => $ent['place'],
+    'overseers' => [['id' => $ids['ceo'], 'label' => 'Executive oversight'], ['id' => $ids['vp58'], 'label' => 'Day-to-day oversight']]]);
+Organization::save('properties', ['id' => $prop['Riverside Annex'], 'name' => 'Riverside Annex', 'kind' => 'property', 'brand_id' => $dwell, 'parent_id' => $prop['Riverside Lofts'], 'manager_id' => $ids['pm2']]);
+foreach (['pm4', 'pm5'] as $k) {
+    Employees::save(['id' => $ids[$k], 'co_manager_ids' => [$ids['coo'], $ids['cfo']]], 'demo data');
+}
+foreach (['rn1', 'rn2'] as $k) {
+    Employees::save(['id' => $ids[$k], 'co_manager_ids' => [$ids['vp58']]], 'demo data');
+}
+Employees::save(['id' => $ids['ls2'], 'placement_note' => 'Landscape or Maple Commons? Their supervisor hasn’t been confirmed.'], 'demo data');
+
+// Leaving, left, left with an unknown last day, and rehired.
+$adminUser = Db::one('SELECT * FROM users WHERE id = ?', [$admin]);
+Separations::leave($ids['lv1'], Time::addDays($today, 9));
+Separations::save($adminUser, $ids['pa1'], ['last_day' => Time::addDays($today, -24), 'type' => 'resigned', 'notes' => 'Moved out of state. Gave four weeks’ notice.']);
+Separations::leave($ids['pa2'], null);
+Separations::save($adminUser, $ids['rh1'], ['last_day' => Time::addDays($today, -400), 'type' => 'resigned']);
+Separations::stay($ids['rh1'], Time::addDays($today, -90));
 foreach (['ceo', 'coo', 'cfo', 'ctrl', 'rm', 'pm1', 'pm2'] as $k) {
     Employees::setVerified($ids[$k], true, false);
 }

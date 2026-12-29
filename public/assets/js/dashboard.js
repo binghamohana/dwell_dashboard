@@ -53,7 +53,7 @@
       var admin = DC.can('people.edit');
       var h = DC.modeBanner(d.health && d.health.mode);
       h += '<div class="kpis">' +
-        kpi('Active team members', k.active, k.excluded ? k.excluded + ' not celebrated (contractors or on leave)' : 'Across every property', '', '#/people', 'users') +
+        kpi('Active team members', k.active, k.contractors ? DC.plural(k.active - k.contractors, 'employee') + ' and ' + k.contractors + ' on 1099' : 'Across every property', '', '#/people', 'users') +
         kpi('Birthdays in ' + k.month, k.birthdays_month, 'Confirmed dates only', 'bday', '#/celebrations', 'cake') +
         kpi('Work anniversaries in ' + k.month, k.anniversaries_month, 'Counted from the most recent hire date', 'anniv', '#/celebrations', 'award') +
         kpi('Next 7 days', k.next_7, k.next_30 + ' in the next 30 days', '', '#/celebrations', 'cal') +
@@ -72,11 +72,20 @@
       }
       h += '</div><div class="stack">';
 
+      if (!d.issues && k.placement + k.last_day_missing) { // for executives, who don't see the tidy-up list
+        h += '<div class="panel"><h2>To confirm</h2><div class="issue-list">' +
+          (k.placement ? '<a class="issue-row" href="#/people/placement"><span>Placements to confirm</span><span class="n">' + k.placement + '</span></a>' : '') +
+          (k.last_day_missing ? '<a class="issue-row" href="#/past"><span>Past employees without a last day</span><span class="n">' + k.last_day_missing + '</span></a>' : '') + '</div></div>';
+      }
+      if (k.leaving) {
+        h += '<div class="panel"><h2>Leaving soon <a href="#/past">Past employees</a></h2><p class="small" style="margin:0;color:var(--ink-2)">' +
+          DC.plural(k.leaving, 'person has', 'people have') + ' an upcoming last day. They move to Past employees the day after.</p></div>';
+      }
       if (d.issues) {
-        var order = ['no_owner', 'no_supervisor', 'birthday_review', 'birthday_missing', 'hire_missing', 'hire_review', 'no_email', 'no_property', 'unverified'];
+        var order = ['placement', 'last_day_missing', 'supervisor_left', 'no_owner', 'no_supervisor', 'birthday_review', 'birthday_missing', 'hire_missing', 'hire_review', 'no_email', 'no_property', 'unverified'];
         h += '<div class="panel"><h2>Data to tidy up <a href="#/admin/people">People records</a></h2><div class="issue-list">' + order.map(function (i) {
           var n = d.issues[i] || 0;
-          return '<a class="issue-row' + (n ? '' : ' zero') + '" href="#/admin/people/issue/' + i + '"><span>' + esc(S.issueLabels[i]) + '</span><span class="n">' + n + '</span></a>';
+          return '<a class="issue-row' + (n ? '' : ' zero') + '" href="' + (i === 'last_day_missing' ? '#/past' : '#/admin/people/issue/' + i) + '"><span>' + esc(S.issueLabels[i]) + '</span><span class="n">' + n + '</span></a>';
         }).join('') + '</div></div>';
       }
       if (d.health) {
@@ -124,7 +133,7 @@
       esc([p.job_title, p.property].filter(Boolean).join(' · ')) + '</div></div><button type="button" class="btn btn-sm btn-ghost js-profile">Profile</button></div>';
     h += '<dl class="dl"><dt>Date</dt><dd>' + esc(DC.date.long(ev.date, true)) + ' <span class="muted">(' + esc(DC.date.relative(ev.date, S.today)) + ')</span></dd>';
     h += '<dt>Celebration</dt><dd>' + DC.typeBadge(ev.type, ev.years) + (ev.type === 'anniversary' ? ' ' + DC.plural(ev.years, 'year') + ' with the team' : '') + '</dd>';
-    h += '<dt>Celebrated by</dt><dd>' + (ev.owner.id ? esc(ev.owner.name) + '<span class="sub">' + esc({ assigned: 'Assigned owner', supervisor: 'Direct supervisor', property_manager: 'Property manager', escalated: 'Next manager up' }[ev.owner.source] || '') + (ev.owner.note ? ' · ' + esc(ev.owner.note) : '') + '</span>'
+    h += '<dt>Celebrated by</dt><dd>' + (ev.owner.id ? esc(ev.owner.name) + '<span class="sub">' + esc({ assigned: 'Assigned owner', supervisor: 'Direct supervisor', joint: 'Shares the supervisor’s role', property_manager: 'Property manager', escalated: 'Next manager up' }[ev.owner.source] || '') + (ev.owner.note ? ' · ' + esc(ev.owner.note) : '') + '</span>'
       : '<span class="badge danger">' + DC.icon('alert') + 'No owner</span><span class="sub">' + esc(ev.owner.note || '') + '. An administrator is alerted before the date.</span>') + '</dd>';
     h += '<dt>Emails</dt><dd>' + ((ev.notifications || []).length ? ev.notifications.map(function (n) {
       return '<div>' + esc(kinds[n.kind] || n.kind) + (n.mode === 'test' ? ' <span class="badge warn">test</span>' : '') + ' · ' + esc(n.status) + (n.to ? ' <span class="muted">to ' + esc(n.to) + '</span>' : '') + '</div>';

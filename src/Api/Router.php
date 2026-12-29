@@ -16,10 +16,12 @@ use Dwell\Core\Settings;
 use Dwell\Core\Time;
 use Dwell\Core\Users;
 use Dwell\Core\Util;
+use Dwell\Employees\Documents;
 use Dwell\Employees\Employees;
+use Dwell\Employees\Photos;
+use Dwell\Employees\Separations;
 use Dwell\Entities\Entities;
 use Dwell\Entities\EntityImport;
-use Dwell\Employees\Photos;
 use Dwell\Import\Importer;
 use Dwell\Jobs;
 use Dwell\Notifications\Notifier;
@@ -99,6 +101,32 @@ final class Router
                 $id = (int) ($in['id'] ?? 0);
                 Photos::remove($id);
                 return ['ok' => true, 'person' => Employees::get($user, $id)];
+            }],
+            'people.leave'     => ['POST', 'people.edit', static function ($in, $user) {
+                $id = (int) ($in['id'] ?? 0);
+                Separations::leave($id, isset($in['last_day']) ? (string) $in['last_day'] : null);
+                return ['ok' => true, 'person' => Employees::get($user, $id)];
+            }],
+            'people.stay'      => ['POST', 'people.edit', static function ($in, $user) {
+                $id = (int) ($in['id'] ?? 0);
+                Separations::stay($id, isset($in['hire_date']) ? (string) $in['hire_date'] : null);
+                return ['ok' => true, 'person' => Employees::get($user, $id)];
+            }],
+            'people.past'      => ['GET', 'people.all', static fn ($in, $user) => Separations::overview($user)],
+
+            // ---- separation records and documents: executives and administrators given that access only (Access::can)
+            'separations.save' => ['POST', 'separations.edit', static function ($in, $user) {
+                $id = (int) ($in['employee_id'] ?? 0);
+                Separations::save($user, $id, $in);
+                return ['ok' => true, 'person' => Employees::get($user, $id)];
+            }],
+            'documents.upload' => ['POST', 'separations.edit', static function ($in, $user) {
+                $id = (int) ($in['employee_id'] ?? 0);
+                Documents::upload($user, $id, $_FILES['file'] ?? [], (string) ($in['title'] ?? ''));
+                return ['ok' => true, 'person' => Employees::get($user, $id)];
+            }],
+            'documents.delete' => ['POST', 'separations.edit', static function ($in, $user) {
+                return ['ok' => true, 'person' => Employees::get($user, Documents::delete((int) ($in['id'] ?? 0)))];
             }],
             'people.history'   => ['GET', 'audit.view', static fn ($in) => ['history' => Audit::list(['subject_type' => 'employee', 'subject_id' => (int) ($in['id'] ?? 0)], 100)]],
 
@@ -284,6 +312,9 @@ final class Router
                 Access::require($user, $perm);
             }
         }
+        if ($user) {
+            Separations::settle(); // anyone whose last day has passed is a past employee from here on
+        }
         return $fn($in, $user);
     }
 
@@ -321,7 +352,7 @@ final class Router
             'issue_labels'   => Employees::ISSUE_LABELS,
             'roles'          => Access::ROLES,
             'store_birth_year' => (bool) Settings::get('store_birth_year'),
-        ];
+        ] + (Access::can($user, 'separations.view') ? ['separation_types' => Separations::TYPES, 'upload_max' => Documents::maxBytes()] : []);
     }
 
     public static function orgLists(array $user): array
@@ -334,13 +365,15 @@ final class Router
         if (Access::can($user, 'org.manage')) {
             return $all;
         }
-        // Everyone else gets names only (no aliases, managers or counts).
+        // Everyone else gets names and how things fit together (no aliases or counts). Who manages or
+        // oversees what is for people who may see everyone.
+        $who = Access::can($user, 'people.all');
         $slim = static fn ($rows, $keys) => array_map(static fn ($r) => array_intersect_key($r, array_flip($keys)), array_values(array_filter($rows, static fn ($r) => $r['is_active'])));
         return [
             'brands'      => $slim($all['brands'], ['id', 'name', 'color']),
-            'entities'    => $slim($all['entities'], ['id', 'name', 'kind', 'brand_id', 'business_only']),
-            'properties'  => $slim($all['properties'], ['id', 'name', 'short_name', 'kind', 'brand_id']),
-            'departments' => $slim($all['departments'], ['id', 'name']),
+            'entities'    => $slim($all['entities'], array_merge(['id', 'name', 'kind', 'brand_id', 'oversight_entity_id', 'business_only'], $who ? ['overseers'] : [])),
+            'properties'  => $slim($all['properties'], array_merge(['id', 'name', 'short_name', 'kind', 'brand_id', 'parent_id'], $who ? ['manager_id', 'manager'] : [])),
+            'departments' => $slim($all['departments'], array_merge(['id', 'name', 'entity_id'], $who ? ['overseers'] : [])),
         ];
     }
 

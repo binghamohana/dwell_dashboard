@@ -4,6 +4,7 @@ Usage: python3 tools/make_template.py public/assets/templates/Dwell-Central-temp
 Requires Python 3 and openpyxl. The optional JSON pre-fills the sheets (never commit a pre-filled copy:
 it contains personnel data)."""
 import json
+import math
 import sys
 from datetime import date
 
@@ -55,6 +56,11 @@ def sheet(title, columns, rows, max_rows):
     return ws
 
 
+def letter(columns, header):
+    """The column letter of a heading, so the lists below keep working when columns are added."""
+    return get_column_letter([c[0] for c in columns].index(header) + 1)
+
+
 def dropdown(ws, col, formula, max_rows, strict=True, prompt=None):
     dv = DataValidation(type='list', formula1=formula, allow_blank=True, showDropDown=False)
     dv.showErrorMessage = strict
@@ -78,17 +84,19 @@ lines = [
     ('Fill in the sheets in order, then upload this file in Dwell Central → Import. Nothing is saved until you review it and click Apply.', Font(size=11)),
     ('', None),
     ('1.  Companies — the brands people belong to (Dwell Communities, 58 Place). Already filled in; add more only if needed.', None),
-    ('2.  Legal entities — each employer of record (the company on the paycheck). Type: Employer, or Contractors (1099) for independent contractors and vendors. Company: which brand it belongs to.', None),
-    ('3.  Properties — every apartment community, office and team (for example Corporate Office, Landscape Crew). Property manager: the person who runs it; they are reminded about celebrations when someone\'s supervisor isn\'t available.', None),
-    ('4.  Departments — for example Leasing, Maintenance, Property Management, Accounting, Leadership.', None),
+    ('2.  Legal entities — each employer of record (the company on the paycheck). Type: Employer, or Contractors (1099) for independent contractors and vendors. Company: which brand it belongs to. For the org chart: which entity it is under, and who oversees it.', None),
+    ('3.  Properties — every apartment community, office and team (for example Corporate Office, Landscape Crew). Property manager: the person who runs it; they are reminded about celebrations when someone\'s supervisor isn\'t available. Part of: the property group it belongs to, if one manager runs several.', None),
+    ('4.  Departments — for example Leasing, Maintenance, Property Management, Accounting, Leadership. Part of: the legal entity it is a division of, if any.', None),
     ('5.  People — one row per current team member. Department, Legal entity, Property / office, Supervisor and Dotted-line manager are drop-down lists that come from the other sheets, so everything links up.', None),
     ('6.  Upload: Dwell Central → Import → choose this file → review every change → Apply.', None),
     ('', None),
     ('Good to know', Font(bold=True, size=12, color=BRAND)),
     ('•  Supervisor: pick the person from the list (or type their work email). Supervisors decide who gets each birthday and anniversary reminder, so this matters most.', None),
+    ('•  Also reports to: only when several people lead someone together, as equals. Separate the names with ;', None),
     ('•  Birthday: month and day only. The year is not needed and not kept.', None),
     ('•  Hire date: the most recent start date. Original hire date: only if they worked here before and were rehired.', None),
-    ('•  Status: Active, On leave, or Former employee. Former employees are only kept if they are already in Dwell Central.', None),
+    ('•  Status: Active, On leave, or Past employee. Last day: when it is still ahead, they stay on the team through that day. If nobody knows it, leave it blank: it is marked "to confirm", never made up. Past employees who aren\'t in Dwell Central yet are only added if you say so in the review.', None),
+    ('•  Placement to confirm: a short note when it isn\'t clear yet where someone belongs on the org chart.', None),
     ('•  "Also known as": other spellings used in HR or payroll exports (one per line, or separated by ;), so future HR files match automatically.', None),
     ('•  Columns with a grey heading are notes for you and are not imported. Please don\'t rename the sheets or the column headings.', None),
     ('•  You can upload an updated copy any time. Unchanged rows are skipped, blank cells never erase saved information, and records marked Verified in Dwell Central are protected.', None),
@@ -99,7 +107,7 @@ for i, (text, font) in enumerate(lines, start=2):
     c.alignment = Alignment(wrap_text=True, vertical='top')
     if font:
         c.font = font
-    ws.row_dimensions[i].height = 22 if len(text) < 110 else 36
+    ws.row_dimensions[i].height = 22 if len(text) < 110 else 6 + 15 * math.ceil(len(text) / 112)
 if PREFILL.get('intro'):
     c = ws.cell(row=len(lines) + 3, column=2, value=PREFILL['intro'])
     c.font = Font(bold=True, color='9A5B2E')
@@ -116,36 +124,46 @@ sheet('Companies', [
     ('Notes (not imported)', 50, None),
 ], companies, ORG_ROWS)
 
-ws = sheet('Legal entities', [
+entity_cols = [
     ('Legal entity', 34, 'Short name used in Dwell Central, e.g. "Dwell Communities, LLC".'),
     ('Full legal name', 34, 'Optional.'),
     ('Type', 20, 'Employer, or Contractors (1099) for independent contractors and vendors.'),
     ('Company', 22, 'Which brand (from the Companies sheet).'),
+    ('Under the oversight of', 28, 'Optional, for the org chart: the legal entity this one sits under. This is not ownership.'),
+    ('Overseen by', 34, 'Optional: who leads it. Several people can share it: separate names with ; and add their part in brackets if it helps, e.g. "Pat Lee (Executive oversight); Dana Roe".'),
     ('Also known as', 34, 'Other spellings in HR or payroll files, one per line or separated by ;'),
     ('Notes (not imported)', 50, None),
-], PREFILL.get('entities', []), ORG_ROWS)
-dropdown(ws, 'C', '"Employer,Contractors (1099),Other"', ORG_ROWS)
-dropdown(ws, 'D', "=Companies!$A$2:$A$200", ORG_ROWS)
+]
+ws = sheet('Legal entities', entity_cols, PREFILL.get('entities', []), ORG_ROWS)
+dropdown(ws, letter(entity_cols, 'Type'), '"Employer,Contractors (1099),Other"', ORG_ROWS)
+dropdown(ws, letter(entity_cols, 'Company'), "=Companies!$A$2:$A$200", ORG_ROWS)
+dropdown(ws, letter(entity_cols, 'Under the oversight of'), "=$A$2:$A$200", ORG_ROWS)
 
-ws = sheet('Properties', [
+property_cols = [
     ('Property / office', 30, 'The name everyone uses, e.g. "Maple Commons" or "Corporate Office".'),
     ('Short name', 14, 'Optional.'),
     ('Type', 14, 'Property, Office, Team (e.g. a landscape crew) or Other.'),
     ('Company', 22, 'Which brand (from the Companies sheet).'),
+    ('Part of', 24, 'Optional: the property group it belongs to, when one manager runs several properties together.'),
     ('Address', 34, 'Optional.'),
     ('Property manager', 28, 'Optional. Pick from the list once the People sheet is filled in (or type their work email).'),
     ('Also known as', 28, 'Other spellings in HR files (e.g. the "Division" column), one per line or separated by ;'),
     ('Notes (not imported)', 50, None),
-], PREFILL.get('properties', []), ORG_ROWS)
-dropdown(ws, 'C', '"Property,Office,Team,Other"', ORG_ROWS)
-dropdown(ws, 'D', "=Companies!$A$2:$A$200", ORG_ROWS)
-dropdown(ws, 'F', "=People!$T$2:$T$500", ORG_ROWS, strict=False)
+]
+properties = sheet('Properties', property_cols, PREFILL.get('properties', []), ORG_ROWS)
+dropdown(properties, letter(property_cols, 'Type'), '"Property,Office,Team,Other"', ORG_ROWS)
+dropdown(properties, letter(property_cols, 'Company'), "=Companies!$A$2:$A$200", ORG_ROWS)
+dropdown(properties, letter(property_cols, 'Part of'), "=$A$2:$A$200", ORG_ROWS)
 
-sheet('Departments', [
+department_cols = [
     ('Department', 30, 'e.g. Leasing, Maintenance, Property Management, Accounting, Leadership.'),
+    ('Part of', 28, 'Optional: the legal entity it is a division of. Leave blank for departments used everywhere.'),
+    ('Overseen by', 34, 'Optional: who leads it. Separate several names with ; and add their part in brackets if it helps.'),
     ('Also known as', 30, 'Optional other spellings, separated by ;'),
     ('Notes (not imported)', 50, None),
-], PREFILL.get('departments', []), ORG_ROWS)
+]
+ws = sheet('Departments', department_cols, PREFILL.get('departments', []), ORG_ROWS)
+dropdown(ws, letter(department_cols, 'Part of'), "='Legal entities'!$A$2:$A$200", ORG_ROWS)
 
 # ------------------------------------------------------------------ people
 people_cols = [
@@ -159,12 +177,14 @@ people_cols = [
     ('Legal entity', 28, 'From the Legal entities sheet.'),
     ('Property / office', 24, 'Where they mainly work (from the Properties sheet).'),
     ('Supervisor', 24, 'Pick from the list (or type a work email). Leave blank only for the top of the organization.'),
+    ('Also reports to', 24, 'Only for joint leadership: others who share the supervisor\'s role as equals. Separate names with ;'),
     ('Dotted-line manager', 22, 'Optional second manager.'),
-    ('Status', 16, 'Active, On leave or Former employee.'),
+    ('Placement to confirm', 30, 'Optional: a short note when it isn\'t clear yet where they belong. It flags the person until someone clears it.'),
+    ('Status', 16, 'Active, On leave or Past employee.'),
     ('Classification', 20, None),
     ('Hire date', 13, 'Most recent start date.'),
     ('Original hire date', 13, 'Only if they were rehired: their first start date.'),
-    ('Term date', 13, 'Only for former employees.'),
+    ('Last day', 13, 'Only for people who left or are leaving. If nobody knows it, leave it blank.'),
     ('Birth month', 13, 'Month only (no year needed).'),
     ('Birth day', 10, 'Day of the month, 1–31.'),
     ('To check (not imported)', 48, None),
@@ -172,31 +192,38 @@ people_cols = [
 ]
 rows = PREFILL.get('people', [])
 ws = sheet('People', people_cols, rows, PEOPLE_ROWS)
+col = {head: letter(people_cols, head) for head, _, _ in people_cols}
+LOOKUP = col['Lookup name (automatic)']
+DATES = (col['Hire date'], col['Original hire date'], col['Last day'])
 for r in range(2, PEOPLE_ROWS + 1):
-    c = ws.cell(row=r, column=20, value=f'=IF(B{r}="","",TRIM(B{r}&" "&C{r}))')
+    c = ws[f'{LOOKUP}{r}']
+    c.value = f'=IF({col["First name"]}{r}="","",TRIM({col["First name"]}{r}&" "&{col["Last name"]}{r}))'
     c.font = Font(color='9AA0A6')
-    for col in (14, 15, 16):
-        ws.cell(row=r, column=col).number_format = 'm/d/yyyy'
-ws.column_dimensions['T'].hidden = True
-dropdown(ws, 'G', "=Departments!$A$2:$A$200", PEOPLE_ROWS)
-dropdown(ws, 'H', "='Legal entities'!$A$2:$A$200", PEOPLE_ROWS)
-dropdown(ws, 'I', "=Properties!$A$2:$A$200", PEOPLE_ROWS)
-dropdown(ws, 'J', "=$T$2:$T$500", PEOPLE_ROWS, strict=False)
-dropdown(ws, 'K', "=$T$2:$T$500", PEOPLE_ROWS, strict=False)
-dropdown(ws, 'L', '"Active,On leave,Former employee"', PEOPLE_ROWS)
-dropdown(ws, 'M', '"Full time,Part time,Contractor / vendor,Temporary,Other"', PEOPLE_ROWS)
-dropdown(ws, 'Q', '"' + ','.join(MONTHS) + '"', PEOPLE_ROWS)
+    for d in DATES:
+        ws[f'{d}{r}'].number_format = 'm/d/yyyy'
+ws.column_dimensions[LOOKUP].hidden = True
+names = f'${LOOKUP}$2:${LOOKUP}${PEOPLE_ROWS}'
+dropdown(ws, col['Department'], "=Departments!$A$2:$A$200", PEOPLE_ROWS)
+dropdown(ws, col['Legal entity'], "='Legal entities'!$A$2:$A$200", PEOPLE_ROWS)
+dropdown(ws, col['Property / office'], "=Properties!$A$2:$A$200", PEOPLE_ROWS)
+# People lists only suggest: several names can be typed, or someone's work email.
+for head in ('Supervisor', 'Also reports to', 'Dotted-line manager'):
+    dropdown(ws, col[head], '=' + names, PEOPLE_ROWS, strict=False)
+dropdown(properties, letter(property_cols, 'Property manager'), '=People!' + names, ORG_ROWS, strict=False)
+dropdown(ws, col['Status'], '"Active,On leave,Past employee"', PEOPLE_ROWS)
+dropdown(ws, col['Classification'], '"Full time,Part time,1099 contractor,Temporary,Other"', PEOPLE_ROWS)
+dropdown(ws, col['Birth month'], '"' + ','.join(MONTHS) + '"', PEOPLE_ROWS)
 dv = DataValidation(type='whole', operator='between', formula1='1', formula2='31', allow_blank=True)
 dv.error = 'Enter a day from 1 to 31.'
 dv.showErrorMessage = True
 ws.add_data_validation(dv)
-dv.add(f'R2:R{PEOPLE_ROWS}')
-for col in ('N', 'O', 'P'):
+dv.add(f'{col["Birth day"]}2:{col["Birth day"]}{PEOPLE_ROWS}')
+for d in DATES:
     dvd = DataValidation(type='date', operator='greaterThan', formula1='1', allow_blank=True)
     dvd.error = 'Enter a date, e.g. 3/15/2021.'
     dvd.showErrorMessage = True
     ws.add_data_validation(dvd)
-    dvd.add(f'{col}2:{col}{PEOPLE_ROWS}')
+    dvd.add(f'{d}2:{d}{PEOPLE_ROWS}')
 
 wb.active = 0
 wb.save(OUT)

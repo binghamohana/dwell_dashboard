@@ -5,8 +5,8 @@ Apache, MySQL, web root `/var/www/verus/fiftyeight`. Every PHP extension Dwell C
 installed (pdo_mysql, mbstring, zip, gd, exif, curl, intl, openssl, xml). Nothing new to install.
 
 The code lives **outside** the web root at `/var/www/dwell-central`; only its `public/` folder is
-published at `/dash`. Configuration, source code, staff photos, logs and backups can never be
-downloaded. **Never** put the HR spreadsheet anywhere in the web root: upload it inside the app instead.
+published at `/dash`. Configuration, source code, staff photos, employee documents, logs and backups can
+never be downloaded directly. **Never** put the HR spreadsheet anywhere in the web root: upload it inside the app instead.
 
 ---
 
@@ -59,7 +59,9 @@ sudo -u www-data php bin/install.php
 sudo -u www-data php bin/admin.php create you@yourdomain.com "Your Name"
 ```
 
-`install.php` is safe to re-run after every update. `admin.php` asks for a password (10+ characters).
+`install.php` is safe to re-run after every update. Run it as `www-data`, as shown: it also creates
+`storage/documents`, the private folder for employee documents, which must belong to the web server.
+`admin.php` asks for a password (10+ characters).
 
 ## 5. Publish at /dash
 
@@ -97,8 +99,12 @@ CRON
 
 `cron.php` runs the daily celebration check at the configured time (8:00 AM Eastern by default),
 delivers and retries email, alerts administrators about failures and tidies up. `backup.sh` keeps 14 days
-of database dumps and photo archives in `storage/backups/` with owner-only permissions. They contain
-personnel data: if you copy them off the server, keep them somewhere access-controlled.
+of database dumps, photo archives and document archives in `storage/backups/` with owner-only permissions.
+They contain personnel data and confidential documents: if you copy them off the server, keep them
+somewhere access-controlled.
+
+People who leave move to Past employees without the cron job: it happens with the first page anyone opens
+after their last day.
 
 ## 7. Check, sign in, import
 
@@ -110,6 +116,14 @@ Then open `https://www.58dwell.com/dash/`, sign in, and follow **First-time setu
 [admin guide](ADMIN-GUIDE.md): fill in the setup workbook (Import → Download the template), upload it,
 review, apply, then add users. Celebration
 emails stay in **test mode** until you switch them to live inside the app.
+
+### Room for documents
+
+People with separation-record access can attach scanned documents of up to 20 MB. PHP allows only 2 MB by
+default, so `public/.user.ini` (PHP-FPM) and `public/.htaccess` (PHP as an Apache module) raise the limit
+for `/dash` alone. The *Add a document* form shows the limit that is really in force. If it still says
+2 MB a few minutes after an update, reload PHP (`sudo systemctl reload php8.1-fpm`); if it stays there, set
+`upload_max_filesize = 20M` and `post_max_size = 24M` in the server's PHP settings.
 
 ## 8. Email (PHPMailer)
 
@@ -152,6 +166,14 @@ sudo -u www-data php bin/check.php
 how-to-renew update adds a guides table and two columns; load the guides afterwards from
 **Entities → Import workbook**.
 
+The past-employees and org-chart update adds four tables, five columns and the `storage/documents` folder.
+Nobody can open separation records (why someone left, notes, documents) until you allow it, in Users &
+access or here:
+
+```bash
+sudo -u www-data php bin/admin.php separations you@yourdomain.com edit
+```
+
 After the business-entities update, give entity access to the people who should have it, then load the
 entity workbook the same way:
 
@@ -167,6 +189,7 @@ the server.
 ```bash
 gunzip -c storage/backups/db-YYYY-MM-DD.sql.gz | sudo mysql dwell_central
 sudo tar -xzf storage/backups/photos-YYYY-MM-DD.tar.gz -C storage
+sudo tar -xzf storage/backups/documents-YYYY-MM-DD.tar.gz -C storage
 ```
 
 ## Locked out?
@@ -185,7 +208,7 @@ sudo -u www-data php bin/admin.php password you@yourdomain.com
 - Fictional demo data: `php tests/seed-demo.php` (refuses unless `debug` is on and the database is
   empty). Sign in as `admin@example.com` / `dwell-demo-2026`.
 - Tests: `DC_DB_NAME=dwell_test php tests/run.php` against a separate database whose name contains
-  `test` (it is wiped each run). 186 checks (the 133 Phase 1 checks also on PHP 8.1; all 186 on PHP 8.4
+  `test` (it is wiped each run). 274 checks (the 133 Phase 1 checks also on PHP 8.1; all 274 on PHP 8.4
   with MySQL 8.4).
 - No build step. Files in `public/assets` are cache-busted automatically. d3 7.9.0 and jQuery 3.7.1
   are vendored in `public/assets/vendor`.

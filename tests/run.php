@@ -24,10 +24,12 @@ use Dwell\Core\Mailer;
 use Dwell\Core\Migrations;
 use Dwell\Core\Settings;
 use Dwell\Core\Time;
+use Dwell\Employees\Documents;
 use Dwell\Employees\Employees;
 use Dwell\Entities\Entities;
 use Dwell\Entities\EntityImport;
 use Dwell\Import\Importer;
+use Dwell\Import\OrgSheets;
 use Dwell\Import\SpreadsheetReader;
 use Dwell\Notifications\Notifier;
 use Dwell\Org\Organization;
@@ -152,7 +154,7 @@ ok(!$has($ev, $review, 'birthday'), 'A birthday marked “needs review” is not
 $gone = person(['first_name' => 'Gina', 'last_name' => 'Gone', 'status' => 'terminated', 'term_date' => '2026-06-01', 'birth_month' => 10, 'birth_day' => 14, 'birthday_status' => 'ok']);
 $leave = person(['first_name' => 'Lee', 'last_name' => 'Leave', 'status' => 'leave', 'birth_month' => 10, 'birth_day' => 14, 'birthday_status' => 'ok']);
 $ev = Celebrations::events('2026-10-01', '2026-10-31');
-ok(!$has($ev, $gone, 'birthday') && !$has($ev, $leave, 'birthday'), 'Former employees and people on leave are excluded');
+ok(!$has($ev, $gone, 'birthday') && !$has($ev, $leave, 'birthday'), 'Past employees and people on leave are excluded');
 $vendor = person(['first_name' => 'Vic', 'last_name' => 'Vendor', 'entity_id' => $contractors, 'classification' => 'contractor', 'birth_month' => 10, 'birth_day' => 22, 'birthday_status' => 'ok', 'supervisor_id' => $pm]);
 ok(!$has(Celebrations::events('2026-10-01', '2026-10-31'), $vendor, 'birthday'), 'Contractors are not celebrated by default');
 Settings::set('celebrate_contractors', true);
@@ -299,7 +301,7 @@ $vis = Access::visibleIds($mgr);
 ok(in_array($tech, $vis, true) && in_array($orphan, $vis, true) && in_array($pm, $vis, true), 'A manager sees their team and their property');
 ok(!in_array($ceo, $vis, true) && !in_array($rm, $vis, true), 'A manager does not see other teams or their own boss');
 ok(in_array($other, $vis, true), 'A manager sees people they are the assigned celebration owner for');
-ok(!in_array($gone, $vis, true), 'Managers never see former employees');
+ok(!in_array($gone, $vis, true), 'Managers never see past employees');
 throws(static fn () => Router::dispatch('people.get', 'GET', ['id' => $ceo], $mgr), 'Changing the ID in the URL is refused (manager → CEO)', 404);
 throws(static fn () => Router::dispatch('people.list', 'GET', [], null), 'Signed-out requests are refused', 401);
 $execUser = Db::one('SELECT * FROM users WHERE email = ?', ['exec@test.dev']);
@@ -453,7 +455,7 @@ $pr = plan_rows($plan);
 eq($pr['Wanda Wells']['action'] ?? null, 'create', 'New person is created (ALL CAPS name tidied to “Wanda Wells”)');
 eq($pr['Bee Baker']['action'] ?? null, 'create', 'Nickname in quotes becomes the preferred name');
 ok(in_array('Birth date is on or after the hire date: birthday needs review and won’t be celebrated until fixed', $pr['Bee Baker']['issues'], true), 'Impossible birth date is flagged for review');
-eq($pr['Fred Former']['action'] ?? null, 'skip', 'Former employees not already in Dwell Central are skipped');
+eq($pr['Fred Former']['action'] ?? null, 'skip', 'Past employees not already in Dwell Central are skipped');
 eq($pr['Tess Tech']['action'] ?? null, 'unchanged', 'Blank cells never erase saved data (Tess keeps her birthday)');
 ok((bool) array_filter($plan['rows'], static fn ($r) => $r['action'] === 'duplicate'), 'Duplicate rows in the file are detected');
 ok(!$plan['ready'] && $plan['summary']['values_unresolved'] === 1, 'An unknown property must be matched or created before applying');
@@ -512,6 +514,18 @@ if (!$zip) {
     $blank = Importer::preview(Importer::upload($admin, ['error' => UPLOAD_ERR_OK, 'tmp_name' => $tmp, 'name' => 'Dwell-Central-template.xlsx', 'size' => filesize($tmp)]));
     ok($blank['org']['present'] && $blank['sheet'] === 'People', 'The downloadable template is recognized (People sheet + organization sheets)');
     eq($blank['summary']['rows'], 0, 'The blank template contains no people');
+    eq($blank['ignored'], ['To check (not imported)', 'Lookup name (automatic)'], 'Every other column on its People sheet is understood');
+    $simple = static fn ($h) => trim(preg_replace('/[^a-z0-9]+/', ' ', strtolower((string) $h)));
+    $unknown = [];
+    $tplSheets = SpreadsheetReader::read($tplPath, 'template.xlsx')['sheets'];
+    foreach (OrgSheets::SHEETS as [$sheetName, , $known]) {
+        foreach ($tplSheets[$sheetName][0] as $h) {
+            if ($h !== null && !str_contains((string) $h, '(not imported)') && !isset($known[$simple($h)])) {
+                $unknown[] = "$sheetName: $h";
+            }
+        }
+    }
+    eq($unknown, [], 'So is every column on its organization sheets');
     $peopleHead = ['Employee ID', 'First name', 'Last name', 'Goes by', 'Work email', 'Job title', 'Department', 'Legal entity', 'Property / office',
         'Supervisor', 'Dotted-line manager', 'Status', 'Classification', 'Hire date', 'Original hire date', 'Term date', 'Birth month', 'Birth day', 'To check (not imported)'];
     $book = [
@@ -691,7 +705,220 @@ eq((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE details LIKE '%Hunter22
 Router::dispatch('entities.guide.delete', 'POST', ['id' => $guide], $entEdit);
 ok(($o = $shown('obligations', $obl)) && $o['guide_id'] === null && $o['next_due_date'] === '2028-04-01', 'Deleting a guide keeps the filings that used it');
 
-// An older database (before renewal guides) gets the new columns, and keeps its records.
+// ===================================================================== past employees
+section('Past employees: last days, history, separation records');
+at('2026-12-29 10:00');
+$execNo = user('exec-plain@test.dev', 'executive');
+$execSee = user('exec-sep-view@test.dev', 'executive', null, ['separation_access' => 'view']);
+$execDo = user('exec-sep-edit@test.dev', 'executive', null, ['separation_access' => 'edit']);
+$gina = person(['first_name' => 'Gina', 'last_name' => 'Going', 'supervisor_id' => $pm, 'property_id' => $maple, 'entity_id' => $entity, 'job_title' => 'Leasing Agent',
+    'hire_date' => '2022-01-03', 'birth_month' => 1, 'birth_day' => 2, 'birthday_status' => 'ok']);
+$r = Router::dispatch('people.leave', 'POST', ['id' => $gina, 'last_day' => '2026-12-31'], $admin)['person'];
+ok($r['status'] === 'active' && $r['term_date'] === '2026-12-31', 'An upcoming last day keeps someone on the team');
+ok(!array_filter(Celebrations::events('2026-12-29', '2027-02-01', [$gina])), 'Nothing after their last day is celebrated');
+at('2026-12-31 23:00');
+Router::dispatch('people.list', 'GET', [], $admin);
+eq(Employees::row($gina)['status'], 'active', 'They’re on the team through their last day');
+at('2027-01-01 00:05');
+Router::dispatch('people.list', 'GET', [], $emp);
+eq(Employees::row($gina)['status'], 'terminated', 'The day after, the first request by anyone moves them to Past employees');
+$log = Db::one("SELECT actor, summary FROM audit_log WHERE action = 'person_left' AND subject_id = ?", [$gina]);
+ok(($log['actor'] ?? null) === 'system' && str_contains($log['summary'], 'December 31, 2026'), 'The log says the app did it, not whoever was signed in');
+at('2026-12-29 10:00');
+$una = person(['first_name' => 'Una', 'last_name' => 'Known', 'supervisor_id' => $pm, 'property_id' => $maple, 'entity_id' => $entity]);
+Employees::save(['id' => $una, 'status' => 'terminated']);
+ok(Employees::row($una)['term_date'] === null && Employees::issues(Employees::row($una)) === ['last_day_missing'], 'An unknown last day stays blank and is flagged, never filled in with a date');
+eq(array_column(Router::dispatch('people.list', 'GET', ['issue' => 'last_day_missing'], $execNo)['people'], 'id'), [$una], 'Past employees whose last day is missing can be listed');
+Router::dispatch('people.leave', 'POST', ['id' => $una, 'last_day' => '2026-11-30'], $admin);
+ok(Employees::row($una)['status'] === 'terminated' && Employees::issues(Employees::row($una)) === [], 'Entering the last day clears the flag');
+throws(static fn () => Router::dispatch('people.leave', 'POST', ['id' => $una, 'last_day' => '2019-01-01'], $admin), 'A last day before the hire date is refused');
+throws(static fn () => Employees::delete($una), 'Past employees can’t be deleted');
+$away = person(['first_name' => 'Lee', 'last_name' => 'Away', 'status' => 'leave']);
+Employees::save(['id' => $away, 'term_date' => '2027-01-15']);
+eq(Employees::row($away)['status'], 'leave', 'Someone on leave stays on leave until their last day');
+Employees::save(['id' => $away, 'status' => 'terminated']);
+eq([Employees::row($away)['status'], Employees::row($away)['term_date']], ['leave', '2027-01-15'], 'Marking them as past before that day keeps the date they have');
+
+// Who sees what
+$pastFor = static fn (array $u) => array_column(Router::dispatch('people.past', 'GET', [], $u)['past'], null, 'id');
+throws(static fn () => Router::dispatch('people.past', 'GET', [], $mgr), 'Managers can’t open Past employees', 403);
+throws(static fn () => Router::dispatch('people.past', 'GET', [], $emp), 'Employees can’t either', 403);
+throws(static fn () => Router::dispatch('people.get', 'GET', ['id' => $una], $mgr), 'A past employee’s profile is closed to their old manager', 404);
+throws(static fn () => Router::dispatch('separations.save', 'POST', ['employee_id' => $una, 'type' => 'resigned'], $execSee), 'View access can’t change a separation record', 403);
+throws(static fn () => Router::dispatch('separations.save', 'POST', ['employee_id' => $una, 'type' => 'resigned'], $admin), 'Administrators need separation access too', 403);
+throws(static fn () => Router::dispatch('separations.save', 'POST', ['employee_id' => $una, 'type' => 'fired'], $execDo), 'Unknown separation types are refused', 400);
+Router::dispatch('separations.save', 'POST', ['employee_id' => $una, 'type' => 'terminated', 'notes' => 'Private matter XYZZY'], $execDo);
+$see = Router::dispatch('people.get', 'GET', ['id' => $una], $execSee)['person'];
+ok($see['separation']['type_label'] === 'Terminated' && $see['separation']['notes'] === 'Private matter XYZZY' && $see['documents'] === [], 'People with separation access see the type, notes and documents');
+foreach (['an executive' => $execNo, 'an administrator' => $admin] as $who => $u) {
+    $p = Router::dispatch('people.get', 'GET', ['id' => $una], $u)['person'];
+    $l = $pastFor($u)[$una];
+    ok(!str_contains((string) json_encode([$p, $l]), 'XYZZY') && !array_key_exists('separation', $p) && !array_key_exists('separation', $l) && !array_key_exists('documents', $p) && !array_key_exists('documents', $l),
+        "Without it, $who gets the last day, title and location, but nothing confidential");
+}
+eq((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE details LIKE '%XYZZY%' OR summary LIKE '%XYZZY%' OR (action = 'separation_update' AND (summary LIKE '%erminated%' OR details LIKE '%erminated%'))"), 0, 'The audit log records that it changed, not what it says');
+throws(static fn () => Access::require(['separation_access' => 'edit'] + $mgr, 'separations.view'), 'Managers can’t hold separation access', 403);
+\Dwell\Core\Users::save($admin, ['id' => $execNo['id'], 'email' => 'exec-plain@test.dev', 'name' => 'Exec', 'role' => 'executive', 'separation_access' => 'view', 'entity_access' => 'view']);
+eq(Db::one('SELECT separation_access, entity_access FROM users WHERE id = ?', [$execNo['id']]), ['separation_access' => 'view', 'entity_access' => 'view'], 'Administrators grant it person by person');
+\Dwell\Core\Users::save($admin, ['id' => $execNo['id'], 'email' => 'exec-plain@test.dev', 'name' => 'Exec', 'role' => 'executive', 'separation_access' => 'none']);
+eq(Db::one('SELECT separation_access, entity_access FROM users WHERE id = ?', [$execNo['id']]), ['separation_access' => 'none', 'entity_access' => 'view'], 'The two private areas are granted separately');
+
+// Documents
+$pdf = tempnam(sys_get_temp_dir(), 'doc');
+file_put_contents($pdf, "%PDF-1.4\nTest letter");
+$asFile = static fn (string $path, string $name) => ['error' => UPLOAD_ERR_OK, 'tmp_name' => $path, 'name' => $name, 'size' => filesize($path)];
+$doc = Documents::upload($execDo, $una, $asFile($pdf, '../Offer "letter".pdf'), 'Offer letter');
+$listed = Documents::list($una);
+ok(count($listed) === 1 && $listed[0]['title'] === 'Offer letter' && $listed[0]['file_name'] === 'Offer "letter".pdf' && !array_key_exists('stored_as', $listed[0]), 'A document is filed under the person, without its path');
+ok(is_file(Documents::find($doc)['path']) && !str_contains(Documents::find($doc)['path'], 'letter'), 'It is stored under a random name');
+file_put_contents($pdf, '<?php echo 1;');
+throws(static fn () => Documents::upload($execDo, $una, $asFile($pdf, 'letter.pdf'), ''), 'A file that isn’t what its name says is refused', 400);
+throws(static fn () => Documents::upload($execDo, $una, $asFile($pdf, 'letter.php'), ''), 'Other kinds of file are refused', 400);
+throws(static fn () => Router::dispatch('documents.upload', 'POST', ['employee_id' => $una], $execSee), 'View access can’t add documents', 403);
+throws(static fn () => Router::dispatch('documents.delete', 'POST', ['id' => $doc], $admin), 'Administrators without the access can’t remove one', 403);
+eq((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE action LIKE 'document_%' AND (summary LIKE '%Offer%' OR details LIKE '%Offer%')"), 0, 'Document titles stay out of the audit log');
+$path = Documents::find($doc)['path'];
+Router::dispatch('documents.delete', 'POST', ['id' => $doc], $execDo);
+ok(!is_file($path) && Documents::find($doc) === null, 'Removing a document erases the file');
+
+// Coming back
+Router::dispatch('people.stay', 'POST', ['id' => $una, 'hire_date' => '2026-12-28'], $admin);
+$back = Employees::row($una);
+ok($back['status'] === 'active' && $back['term_date'] === null && $back['hire_date'] === '2026-12-28' && $back['original_hire_date'] === '2020-01-15', 'A rehire is current again, with the first hire date kept');
+$hist = Router::dispatch('people.get', 'GET', ['id' => $una], $execSee)['person']['earlier_periods'];
+ok(count($hist) === 1 && $hist[0]['last_day'] === '2026-11-30' && $hist[0]['start_date'] === '2020-01-15' && $hist[0]['entity_name'] === 'Dwell Communities, LLC' && $hist[0]['supervisor_name'] === 'Pat Manager'
+    && $hist[0]['type_label'] === 'Terminated', 'The earlier period stays as history, with where they worked');
+$hist = Router::dispatch('people.get', 'GET', ['id' => $una], $execNo)['person']['earlier_periods'];
+ok(count($hist) === 1 && !array_key_exists('type', $hist[0]) && !array_key_exists('notes', $hist[0]), 'Its confidential part still needs separation access');
+throws(static fn () => Employees::delete($una), 'Someone with employment history can’t be deleted');
+$oops = person(['first_name' => 'Ollie', 'last_name' => 'Oops', 'hire_date' => '2024-05-01']);
+Employees::save(['id' => $oops, 'status' => 'terminated']);
+Router::dispatch('people.stay', 'POST', ['id' => $oops], $admin);
+ok(Employees::row($oops)['status'] === 'active' && !Db::value('SELECT COUNT(*) FROM employee_separations WHERE employee_id = ?', [$oops]), 'Undoing a mistake leaves no false history');
+Router::dispatch('separations.save', 'POST', ['employee_id' => $oops, 'last_day' => '2026-12-01', 'type' => 'other', 'notes' => 'Typed on the wrong person'], $execDo);
+Router::dispatch('people.stay', 'POST', ['id' => $oops], $admin);
+$seen = static fn (array $who) => Router::dispatch('people.get', 'GET', ['id' => $oops], $who)['person']['earlier_periods'];
+ok($seen($execNo) === [] && count($seen($execSee)) === 1 && $seen($execSee)[0]['was_mistake'] === true && $seen($execSee)[0]['notes'] === 'Typed on the wrong person',
+    'Notes written by mistake are kept for people with separation access, not shown as an earlier job');
+throws(static fn () => Router::dispatch('people.stay', 'POST', ['id' => $oops, 'hire_date' => '2026-01-01'], $admin), 'A new start date is only for someone who left', 400);
+
+// ===================================================================== reporting structure
+section('Reporting structure: joint managers, divisions, property groups');
+$jo = person(['first_name' => 'Jo', 'last_name' => 'Joint', 'work_email' => 'jo@test.dev']);
+$joUser = user('jo@test.dev', 'manager', $jo);
+ok(!in_array($pm, Access::visibleIds($joUser), true), 'Before: another manager doesn’t see the property manager');
+Employees::save(['id' => $pm, 'supervisor_id' => $rm, 'co_manager_ids' => [$jo, $rm, $jo]]);
+eq(Employees::coManagers()[$pm] ?? null, [$jo], 'Joint managers are stored once, without repeating the supervisor');
+ok(in_array($pm, Access::visibleIds($joUser), true) && in_array($tech, Access::visibleIds($joUser), true), 'Someone managing jointly sees the person and everyone below them');
+ok(in_array(['id' => $pm, 'name' => 'Pat Manager', 'job_title' => null, 'joint' => true], Router::dispatch('people.get', 'GET', ['id' => $jo], $admin)['person']['reports'], true), 'Their profile lists the shared report');
+throws(static fn () => Employees::save(['id' => $jo, 'supervisor_id' => $tech]), 'Loops through a joint manager are refused');
+throws(static fn () => Employees::save(['id' => $rm, 'co_manager_ids' => [$tech]]), 'A joint manager can’t be someone below them');
+Employees::save(['id' => $pm, 'job_title' => 'Property Manager']);
+eq(Employees::coManagers()[$pm] ?? null, [$jo], 'Other edits leave joint managers alone');
+Employees::save(['id' => $pm, 'supervisor_id' => $jo]);
+ok(!isset(Employees::coManagers()[$pm]), 'A joint manager who becomes the supervisor isn’t listed twice');
+Employees::save(['id' => $pm, 'supervisor_id' => $rm, 'co_manager_ids' => [$jo]]);
+Employees::save(['id' => $rm, 'status' => 'leave']);
+eq(Employees::owner(Employees::row($pm))['source'], 'joint', 'When the supervisor is away, a joint manager gets the celebration reminders');
+Employees::save(['id' => $rm, 'status' => 'active']);
+Employees::save(['id' => $other, 'placement_note' => 'Which team?']);
+ok(in_array('placement', Employees::issues(Employees::row($other)), true) && Router::dispatch('dashboard', 'GET', [], $admin)['kpis']['placement'] === 1, 'An unclear placement is flagged for leadership');
+$div = Organization::save('departments', ['name' => 'Construction', 'entity_id' => $entity, 'overseers' => [['id' => $ceo, 'label' => 'Executive oversight'], ['id' => $rm, 'label' => 'Team oversight'], ['id' => $ceo]]]);
+eq(array_map(static fn ($o) => [$o['id'], $o['label']], Organization::get('departments', $div)['overseers']), [[$ceo, 'Executive oversight'], [$rm, 'Team oversight']], 'A division can have several overseers, each with their own role');
+Organization::save('departments', ['id' => $div, 'name' => 'Construction']);
+eq(count(Organization::get('departments', $div)['overseers']), 2, 'Saving something else keeps the overseers');
+throws(static fn () => Employees::delete($ceo), 'Someone who oversees a division can’t be deleted');
+throws(static fn () => Organization::delete('entities', $entity), 'An entity with divisions can’t be deleted');
+$child = Organization::save('entities', ['name' => 'Child Co', 'oversight_entity_id' => $entity]);
+throws(static fn () => Organization::save('entities', ['id' => $entity, 'oversight_entity_id' => $child]), 'Oversight loops are refused');
+$wing = Organization::save('properties', ['name' => 'Maple East', 'parent_id' => $maple]);
+throws(static fn () => Organization::save('properties', ['name' => 'Attic', 'parent_id' => $wing]), 'A property group can’t be inside another group');
+$east = person(['first_name' => 'Edie', 'last_name' => 'East', 'property_id' => $wing]);
+ok(in_array($east, array_column(Router::dispatch('people.list', 'GET', ['property_id' => $maple], $admin)['people'], 'id'), true), 'Filtering by a property group includes the properties in it');
+$lists = Router::dispatch('org.lists', 'GET', [], $mgr);
+ok(!array_key_exists('overseers', $lists['entities'][0]) && !array_key_exists('manager_id', $lists['properties'][0]) && array_key_exists('parent_id', $lists['properties'][0]), 'Managers get the structure without who oversees what');
+Organization::delete('departments', $div);
+eq((int) Db::value("SELECT COUNT(*) FROM org_overseers WHERE subject = 'department' AND subject_id = ?", [$div]), 0, 'Deleting a division removes its overseers too');
+
+// ---- the same through a workbook
+$head = ['First name', 'Last name', 'Job title', 'Department', 'Legal entity', 'Property / office', 'Supervisor', 'Also reports to', 'Placement to confirm', 'Status', 'Classification', 'Hire date', 'Last day'];
+$csv = static fn (array $rows) => Importer::preview(upload(array_merge([$head], $rows)));
+$zoe = person(['first_name' => 'Zoe', 'last_name' => 'Zimmerman', 'property_id' => $maple]);
+$dan = person(['first_name' => 'Daniel', 'last_name' => 'Stone', 'property_id' => $maple]);
+$cruz = person(['first_name' => 'Ana', 'last_name' => 'Cruz', 'property_id' => $maple]);
+$plan = $csv([
+    ['Zoe', 'Zimerman', null, null, null, null, null, null, null, 'Active', null, null, null],                         // one letter off
+    ['Dan', 'Stone', null, null, null, null, null, null, null, 'Active', null, null, null],                            // short first name
+    ['Ana', 'Cruz Lopez', null, null, null, null, null, null, null, 'Active', null, null, null],                       // second last name
+    ['Newton', 'Newell', 'Painter', null, null, 'Maple Commons', 'Rhea Regional', 'Jo Joint; Cara Chief; Nobody Here', 'Which team?', 'Active', '1099 contractor', serial('2026-12-01'), null],
+    ['Olive', 'Outgoing', null, null, null, 'Maple Commons', 'Pat Manager', null, null, 'Active', null, serial('2025-01-06'), serial('2027-01-15')],
+    ['Una', 'Known', null, null, null, null, null, null, null, 'Past employee', null, null, null],
+    ['Tess', 'Tech', null, null, null, null, null, null, null, 'Active', null, null, serial('2026-01-31')],
+]);
+$pr = plan_rows($plan);
+eq([$pr['Zoe Zimerman']['candidates'][0]['id'] ?? null, $pr['Dan Stone']['candidates'][0]['id'] ?? null, $pr['Ana Cruz Lopez']['candidates'][0]['id'] ?? null], [$zoe, $dan, $cruz], 'Names that are nearly a saved person’s are pointed out: a typo, a short first name, a second last name');
+ok(!$plan['ready'] && $plan['summary']['ambiguous'] === 3, '…and need an answer before anything is saved');
+ok(in_array('No last day in the file: it will be flagged to confirm', $pr['Una Known']['issues'], true), 'A past employee without a last day is pointed out');
+ok((bool) preg_grep('/^Marked active, but the last day given \(January 31, 2026\) has passed/', $pr['Tess Tech']['issues']) && $pr['Tess Tech']['action'] === 'unchanged', 'An old last day on an active row is flagged, not used');
+ok((bool) preg_grep('/Nobody Here/', $pr['Newton Newell']['issues']), 'A joint manager who isn’t found is pointed out');
+$dec = $plan['decisions'];
+$dec['rows'] = [(string) $pr['Zoe Zimerman']['row'] => ['match' => $zoe], (string) $pr['Dan Stone']['row'] => ['match' => 'new'], (string) $pr['Ana Cruz Lopez']['row'] => ['match' => $cruz]];
+$dec['terminate_missing'] = [$oops, $away];
+$plan = Importer::preview($plan['id'], $dec);
+$pr = plan_rows($plan);
+eq([$pr['Zoe Zimerman']['action'], $pr['Dan Stone']['action'], $pr['Ana Cruz Lopez']['action']], ['update', 'create', 'update'], 'The answers decide: same person, or someone new');
+ok($plan['ready'], 'Then it can be applied');
+$pastBefore = (int) Db::value("SELECT COUNT(*) FROM employees WHERE status = 'terminated'");
+Importer::apply($admin, $plan['id'], $dec, $plan['hash']);
+eq((int) Db::value("SELECT COUNT(*) FROM employees WHERE status = 'terminated'") - $pastBefore, $plan['summary']['to_past'], 'The review says how many people will move to Past employees');
+eq([Employees::row($zoe)['last_name'], Employees::row($cruz)['last_name'], Employees::row($dan)['first_name']], ['Zimerman', 'Cruz Lopez', 'Daniel'], 'A confirmed match corrects the saved name; nobody is added twice');
+$newt = (int) Db::value("SELECT id FROM employees WHERE first_name = 'Newton'");
+ok(Employees::row($newt)['supervisor_id'] === $rm && Employees::coManagers()[$newt] === [$jo, $ceo] && Employees::row($newt)['placement_note'] === 'Which team?' && Employees::isContractor(Employees::row($newt)), 'Joint managers, the placement note and 1099 status come in');
+$olive = Db::one("SELECT status, term_date FROM employees WHERE first_name = 'Olive'");
+eq($olive, ['status' => 'active', 'term_date' => '2027-01-15'], 'An upcoming last day is kept, and they stay on the team until then');
+eq([Employees::row($una)['status'], Employees::row($una)['term_date']], ['terminated', null], 'A past employee without a last day keeps it blank');
+eq([Employees::row($oops)['status'], Employees::row($oops)['term_date']], ['terminated', null], 'People missing from the file who have left get no made-up date');
+eq([Employees::row($away)['status'], Employees::row($away)['term_date']], ['leave', '2027-01-15'], '…and one with an upcoming last day keeps it');
+$again = Importer::preview(upload([$head, ['Newton', 'Newell', 'Painter', null, null, 'Maple Commons', 'Rhea Regional', 'Cara Chief; Jo Joint', 'Which team?', 'Active', '1099 contractor', serial('2026-12-01'), null]]));
+eq(plan_rows($again)['Newton Newell']['action'], 'unchanged', 'The same joint managers in another order are no change');
+$plan = Importer::preview(upload([['First name', 'Last name', 'Legal entity'], ['Kit', 'Contra', 'Independent contractors (1099)']]));
+Importer::apply($admin, $plan['id'], $plan['decisions'], $plan['hash']);
+eq(Db::one("SELECT classification, entity_id FROM employees WHERE first_name = 'Kit' AND last_name = 'Contra'"), ['classification' => 'contractor', 'entity_id' => $contractors], 'Someone filed under the 1099 contractors is marked as a contractor');
+// Two people trading places looks like a loop halfway through
+$a = person(['first_name' => 'Abe', 'last_name' => 'Above', 'supervisor_id' => $ceo]);
+$b = person(['first_name' => 'Bo', 'last_name' => 'Below', 'supervisor_id' => $a]);
+$plan = Importer::preview(upload([['First name', 'Last name', 'Supervisor'], ['Abe', 'Above', 'Bo Below'], ['Bo', 'Below', 'Cara Chief']]));
+$sum = Importer::apply($admin, $plan['id'], $plan['decisions'], $plan['hash']);
+ok(Employees::row($a)['supervisor_id'] === $b && Employees::row($b)['supervisor_id'] === $ceo && $sum['problems'] === [], 'Two people trading places come out right, whatever the order');
+if ($zip) {
+    $book = static fn () => upload([
+        'Legal entities' => [['Legal entity', 'Type', 'Under the oversight of', 'Overseen by'],
+            ['Parkside Homes LLC', 'Employer', 'Main Street LLC', 'Newton Newell; Quincy Quick (Operations)'],   // points down the sheet, and at someone added below
+            ['Main Street LLC', 'Employer', null, null],
+            ['Child Co', null, 'Nowhere Inc', null]],
+        'Properties' => [['Property / office', 'Part of', 'Property manager'], ['Birch Row', 'Birch Village', null], ['Birch Village', null, 'Quincy Quick']],
+        'Departments' => [['Department', 'Part of', 'Overseen by'], ['Construction', 'Main Street LLC', 'Cara Chief (Executive oversight), Rhea Regional (Team oversight, daily)']],
+        'People' => [['First name', 'Last name', 'Legal entity', 'Property / office', 'Supervisor'], ['Quincy', 'Quick', 'Main Street LLC', 'Birch Village', 'Cara Chief']],
+    ]);
+    $plan = Importer::preview($book());
+    ok($plan['ready'] && $plan['org']['counts']['create'] === 5, 'Divisions, groups and overseers are read from the workbook');
+    ok((bool) preg_grep('/Nowhere Inc/', $plan['org']['records']['entities'][2]['issues']), 'An unknown parent is pointed out');
+    $sum = Importer::apply($admin, $plan['id'], $plan['decisions'], $plan['hash']);
+    $main = Organization::match('entities', 'Main Street LLC');
+    $park = Organization::get('entities', Organization::match('entities', 'Parkside Homes LLC'));
+    $quincy = (int) Db::value("SELECT id FROM employees WHERE first_name = 'Quincy'");
+    ok($park['oversight_entity_id'] === $main && array_map(static fn ($o) => [$o['id'], $o['label']], $park['overseers']) === [[$newt, null], [$quincy, 'Operations']], 'An entity under another one, overseen by someone added in the same upload');
+    $village = Organization::match('properties', 'Birch Village');
+    ok(Organization::get('properties', Organization::match('properties', 'Birch Row'))['parent_id'] === $village && Organization::get('properties', $village)['manager_id'] === $quincy, 'A property inside a group, and the group’s manager');
+    $dept = Organization::get('departments', Organization::match('departments', 'Construction'));
+    ok($dept['entity_id'] === $main && array_column($dept['overseers'], 'label') === ['Executive oversight', 'Team oversight, daily'], 'A division of an entity with two overseers');
+    $again = Importer::preview($book());
+    ok($again['org']['counts']['create'] === 0 && $again['org']['counts']['update'] === 0 && $again['summary']['update'] === 0, 'Uploading it again changes nothing');
+}
+
+// ===================================================================== upgrades
+section('Updating an older database');
+// Before renewal guides: it gets the new columns, and keeps its records.
 Db::run('ALTER TABLE entity_obligations DROP FOREIGN KEY fk_eobl_guide, DROP KEY ix_eobl_guide, DROP COLUMN guide_id');
 Db::run('ALTER TABLE entity_registrations DROP COLUMN account_number');
 $before = (int) Db::value('SELECT COUNT(*) FROM entity_obligations');
@@ -699,6 +926,21 @@ $steps = Migrations::run();
 ok(count($steps) === 2 && Db::value("SHOW COLUMNS FROM entity_obligations LIKE 'guide_id'") !== null && Db::value("SHOW COLUMNS FROM entity_registrations LIKE 'account_number'") !== null
     && (int) Db::value('SELECT COUNT(*) FROM entity_obligations') === $before, 'An older database is brought up to date without losing records');
 eq(Migrations::run(), [], 'Running the update again changes nothing');
+// Before past-employee records and company structure
+Db::run('ALTER TABLE users DROP COLUMN separation_access');
+Db::run('ALTER TABLE employees DROP COLUMN placement_note');
+Db::run('ALTER TABLE entities DROP FOREIGN KEY fk_entities_oversight, DROP COLUMN oversight_entity_id');
+Db::run('ALTER TABLE properties DROP FOREIGN KEY fk_properties_parent, DROP COLUMN parent_id');
+Db::run('ALTER TABLE departments DROP FOREIGN KEY fk_departments_entity, DROP COLUMN entity_id');
+Db::run("UPDATE employees SET status = 'active', term_date = '2021-06-30' WHERE id = ?", [$tech]); // left once, came back since
+$steps = Migrations::run();
+Employees::flush();
+Organization::flush();
+eq(count($steps), 3, 'Separation access, past-employee records and company structure are added');
+ok(Employees::row($tech)['status'] === 'active' && Employees::row($tech)['term_date'] === null
+    && Db::value('SELECT last_day FROM employee_separations WHERE employee_id = ? AND returned_on IS NOT NULL', [$tech]) === '2021-06-30', 'A current person’s old last day becomes history, so nobody is moved out by mistake');
+eq((int) Db::value("SELECT COUNT(*) FROM users WHERE separation_access <> 'none'"), 0, 'Nobody gets separation access until it is given');
+eq(Migrations::run(), [], 'Running that update again changes nothing either');
 
 echo "\n" . ($fail ? "FAILED: $fail failed, $pass passed\n" : "All $pass tests passed.\n");
 exit($fail ? 1 : 0);

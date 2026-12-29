@@ -22,19 +22,22 @@ final class Employees
     public const CLASSIFICATIONS = [
         'full_time'  => 'Full time',
         'part_time'  => 'Part time',
-        'contractor' => 'Contractor / vendor',
+        'contractor' => '1099 contractor',
         'temporary'  => 'Temporary',
         'other'      => 'Other',
     ];
-    public const STATUSES = ['active' => 'Active', 'leave' => 'On leave', 'terminated' => 'Former employee'];
+    /** "terminated" is only the stored word for someone who no longer works here, whatever the reason. */
+    public const STATUSES = ['active' => 'Active', 'leave' => 'On leave', 'terminated' => 'Past employee'];
 
     private static ?array $rows = null;
     private static ?array $extraProps = null;
+    private static ?array $coManagers = null;
 
     public static function flush(): void
     {
         self::$rows = null;
         self::$extraProps = null;
+        self::$coManagers = null;
         Access::flush();
     }
 
@@ -71,6 +74,18 @@ final class Employees
             }
         }
         return self::$extraProps;
+    }
+
+    /** employee id => [manager ids] who share the supervisor's role (joint leadership), in order. */
+    public static function coManagers(): array
+    {
+        if (self::$coManagers === null) {
+            self::$coManagers = [];
+            foreach (Db::all('SELECT employee_id, manager_id FROM employee_managers ORDER BY employee_id, sort, manager_id') as $r) {
+                self::$coManagers[(int) $r['employee_id']][] = (int) $r['manager_id'];
+            }
+        }
+        return self::$coManagers;
     }
 
     public static function displayName(array $r): string
@@ -121,7 +136,7 @@ final class Employees
     {
         $issues = [];
         if ($r['status'] === 'terminated') {
-            return $issues;
+            return $r['term_date'] ? [] : ['last_day_missing'];
         }
         if ($r['birthday_status'] === 'missing') {
             $issues[] = 'birthday_missing';
@@ -133,6 +148,11 @@ final class Employees
         }
         if (!$r['supervisor_id']) {
             $issues[] = 'no_supervisor';
+        } elseif ((self::row($r['supervisor_id'])['status'] ?? null) === 'terminated') {
+            $issues[] = 'supervisor_left';
+        }
+        if ($r['placement_note']) {
+            $issues[] = 'placement';
         }
         if (!$r['work_email']) {
             $issues[] = 'no_email';
@@ -155,6 +175,9 @@ final class Employees
         'hire_missing'     => 'No hire date',
         'hire_review'      => 'Hire date needs review',
         'no_supervisor'    => 'No supervisor',
+        'supervisor_left'  => 'Supervisor has left',
+        'placement'        => 'Placement to confirm',
+        'last_day_missing' => 'Last day to confirm',
         'no_email'         => 'No work email',
         'no_property'      => 'No property / office',
         'no_owner'         => 'No celebration owner',
@@ -195,9 +218,11 @@ final class Employees
             'entity'         => $orgName('entities', $r['entity_id']),
             'brand'          => $brand ? ['id' => $brand['id'], 'name' => $brand['name'], 'color' => $brand['color']] : null,
             'supervisor'     => $person($r['supervisor_id']),
+            'co_managers'    => array_values(array_filter(array_map($person, self::coManagers()[$r['id']] ?? []))),
             'dotted_line'    => $person($r['dotted_line_id']),
             'photo'          => self::photoUrl($r),
             'status'         => $r['status'],
+            'is_contractor'  => self::isContractor($r),
         ];
         if (Access::can($user, 'people.dates')) {
             $today = Time::today();
@@ -216,7 +241,6 @@ final class Employees
                 'service_years'      => ($start && $r['hire_status'] === 'ok' && $r['status'] !== 'terminated') ? Rules::serviceYears($start, $today) : null,
                 'celebrate_birthday' => $r['celebrate_birthday'],
                 'celebrate_anniversary' => $r['celebrate_anniversary'],
-                'is_contractor'      => self::isContractor($r),
             ];
             $owner = self::owner($r);
             $v['owner'] = [
@@ -230,6 +254,9 @@ final class Employees
         }
         if (Access::can($user, 'people.all')) {
             $v['term_date'] = $r['term_date'];
+            $v['placement_note'] = $r['placement_note'];
+        } elseif (isset($v['issues'])) {
+            $v['issues'] = array_values(array_diff($v['issues'], ['placement'])); // for leadership to settle
         }
         if (Access::can($user, 'people.private')) {
             $v += [
@@ -240,6 +267,7 @@ final class Employees
                 'source'               => $r['source'],
                 'brand_id'             => $r['brand_id'],
                 'celebration_owner_id' => $r['celebration_owner_id'],
+                'celebration_owner'    => $person($r['celebration_owner_id']),
                 'updated_at'           => $r['updated_at'],
             ];
         }
@@ -251,9 +279,11 @@ final class Employees
                 self::extraProperties()[$r['id']] ?? []
             )));
             $v['reports'] = [];
+            $co = self::coManagers();
             foreach ($rows as $o) {
-                if ($o['supervisor_id'] === $r['id'] && $o['status'] !== 'terminated' && $canSee($o['id'])) {
-                    $v['reports'][] = ['id' => $o['id'], 'name' => self::displayName($o), 'job_title' => $o['job_title']];
+                $joint = in_array($r['id'], $co[$o['id']] ?? [], true);
+                if (($o['supervisor_id'] === $r['id'] || $joint) && $o['status'] !== 'terminated' && $canSee($o['id'])) {
+                    $v['reports'][] = ['id' => $o['id'], 'name' => self::displayName($o), 'job_title' => $o['job_title'], 'joint' => !empty($co[$o['id']])];
                 }
             }
             $v['dotted_reports'] = [];
@@ -268,10 +298,18 @@ final class Employees
                     array_slice(\Dwell\Celebrations\Celebrations::events($today, Time::addDays($today, 365), [$r['id']]), 0, 4));
                 $v['excluded'] = \Dwell\Celebrations\Celebrations::exclusion($r);
             }
-            // Hide names of people outside this user's view (e.g. a manager's own supervisor).
+            if (Access::can($user, 'people.all')) {
+                $v += Separations::forProfile($user, $r);
+            }
+            // People outside this user's view (e.g. a manager's own supervisor) are named but can't be opened.
             foreach (['supervisor', 'dotted_line'] as $k) {
                 if ($v[$k] && !$canSee($v[$k]['id'])) {
                     $v[$k]['id'] = null;
+                }
+            }
+            foreach ($v['co_managers'] as $i => $m) {
+                if (!$canSee($m['id'])) {
+                    $v['co_managers'][$i]['id'] = null;
                 }
             }
         }
@@ -280,8 +318,8 @@ final class Employees
 
     /**
      * People this user may see.
-     * Filters: q, status (active|leave|terminated|current|all), brand_id, entity_id, property_id,
-     * department_id, issue.
+     * Filters: q, status (active|leave|terminated|current|all), type (employee|contractor), brand_id,
+     * entity_id, property_id (a property group includes the properties in it), department_id, issue.
      */
     public static function list(array $user, array $f = []): array
     {
@@ -290,6 +328,8 @@ final class Employees
         $status = (string) ($f['status'] ?? 'current');
         if (!Access::can($user, 'people.all') && !in_array($status, ['active', 'leave', 'current'], true)) {
             $status = 'current';
+        } elseif (($f['issue'] ?? '') === 'last_day_missing' && Access::can($user, 'people.all')) {
+            $status = 'terminated'; // only past employees can have it
         }
         $q = Util::nameKey((string) ($f['q'] ?? ''));
         $out = [];
@@ -305,11 +345,11 @@ final class Employees
                     continue 2;
                 }
             }
-            if (!empty($f['property_id'])) {
-                $pid = (int) $f['property_id'];
-                if ($r['property_id'] !== $pid && !in_array($pid, self::extraProperties()[$r['id']] ?? [], true)) {
-                    continue;
-                }
+            if (!empty($f['type']) && self::isContractor($r) !== ($f['type'] === 'contractor')) {
+                continue;
+            }
+            if (!empty($f['property_id']) && !array_intersect(Organization::propertyGroup((int) $f['property_id']), array_merge([$r['property_id']], self::extraProperties()[$r['id']] ?? []))) {
+                continue;
             }
             if (!empty($f['brand_id']) && self::brandId($r) !== (int) $f['brand_id']) {
                 continue;
@@ -357,7 +397,7 @@ final class Employees
     // ---------------------------------------------------------------- maintenance (admins)
 
     private const FIELDS = ['hr_id', 'first_name', 'last_name', 'preferred_name', 'work_email', 'job_title', 'department_id', 'entity_id',
-        'brand_id', 'property_id', 'supervisor_id', 'dotted_line_id', 'celebration_owner_id', 'classification', 'status', 'hire_date',
+        'brand_id', 'property_id', 'supervisor_id', 'dotted_line_id', 'placement_note', 'celebration_owner_id', 'classification', 'status', 'hire_date',
         'original_hire_date', 'term_date', 'birth_month', 'birth_day', 'birth_year', 'birthday_status', 'celebrate_birthday',
         'celebrate_anniversary', 'notes'];
 
@@ -422,15 +462,11 @@ final class Employees
                 }
             }
         }
-        if (!empty($d['supervisor_id']) && $before) {
-            // No loops: walking up from the new supervisor must never reach this person.
-            $cur = $d['supervisor_id'];
-            for ($i = 0; $cur && $i < 100; $i++) {
-                if ($cur === (int) $before['id']) {
-                    throw new AppError('That would create a loop: this person is already above them in the reporting chain.', 400, 'supervisor_id');
-                }
-                $cur = self::row($cur)['supervisor_id'] ?? null;
-            }
+        if (!empty($d['supervisor_id']) && $before && self::reportsUpTo($d['supervisor_id'], (int) $before['id'])) {
+            throw new AppError('That would create a loop: this person is already above them in the reporting chain.', 400, 'supervisor_id');
+        }
+        if ($has('placement_note')) {
+            $d['placement_note'] = $text('placement_note', 255);
         }
         if ($has('classification')) {
             $c = (string) ($in['classification'] ?? '');
@@ -462,16 +498,21 @@ final class Employees
         } elseif (array_key_exists('hire_status', $in) && $before && $before['hire_date']) {
             $d['hire_status'] = $in['hire_status'] === 'needs_review' ? 'needs_review' : 'ok';
         }
+        // The last day decides: on the team through that day, a past employee from the day after. One nobody
+        // knows stays blank and is flagged; it is never filled in with a guess.
         $status = $d['status'] ?? ($before['status'] ?? 'active');
-        if (array_key_exists('status', $d) && $status !== 'terminated' && ($before['status'] ?? null) === 'terminated' && !array_key_exists('term_date', $in)) {
-            $d['term_date'] = null; // back on the team (rehire): the old term date no longer applies
-        }
         $term = array_key_exists('term_date', $d) ? $d['term_date'] : ($before['term_date'] ?? null);
-        if ($status === 'terminated' && !$term && array_key_exists('status', $d)) {
-            $d['term_date'] = $term = Time::today();
+        $today = Time::today();
+        if (($before['status'] ?? null) === 'terminated' && array_key_exists('status', $d) && $status !== 'terminated' && $term === $before['term_date']) {
+            $d['term_date'] = $term = null; // back on the team: the earlier last day no longer applies
         }
-        if ($status === 'terminated' && $term && $hire && $term < $hire) {
-            throw new AppError('The term date is before the hire date.', 400, 'term_date');
+        if ($term && $hire && $term < $hire) {
+            throw new AppError('The last day is before the hire date.', 400, 'term_date');
+        }
+        if ($term && $status !== 'terminated' && $term < $today) {
+            $d['status'] = 'terminated';
+        } elseif ($term && $status === 'terminated' && $term >= $today) {
+            $d['status'] = ($before['status'] ?? 'terminated') === 'terminated' ? 'active' : $before['status'];
         }
 
         // Birthday: month + day (and year only when allowed). Never stored partially.
@@ -520,6 +561,48 @@ final class Employees
         return $d;
     }
 
+    /** Does $managerId report up to $personId (or is it the same person)? Follows supervisors and joint managers. */
+    private static function reportsUpTo(int $managerId, int $personId): bool
+    {
+        $stack = [$managerId];
+        $seen = [];
+        while ($stack) {
+            $id = array_pop($stack);
+            if ($id === $personId) {
+                return true;
+            }
+            if (isset($seen[$id]) || !($r = self::row($id))) {
+                continue;
+            }
+            $seen[$id] = true;
+            $stack = array_merge($stack, $r['supervisor_id'] ? [$r['supervisor_id']] : [], self::coManagers()[$id] ?? []);
+        }
+        return false;
+    }
+
+    /** Joint managers from input: real people, not the person or their supervisor, and no loops. */
+    private static function cleanCoManagers(mixed $in, ?int $id, ?int $supervisorId): array
+    {
+        $out = [];
+        foreach ((array) $in as $v) {
+            $m = Util::intOrNull($v);
+            if (!$m || $m === $supervisorId || in_array($m, $out, true)) {
+                continue;
+            }
+            if (!self::row($m)) {
+                throw new AppError('Please pick people from the list.', 400, 'co_manager_ids');
+            }
+            if ($m === $id) {
+                throw new AppError('A person can’t report to themselves.', 400, 'co_manager_ids');
+            }
+            if ($id && self::reportsUpTo($m, $id)) {
+                throw new AppError('That would create a loop: ' . self::displayName(self::row($m)) . ' already reports up to this person.', 400, 'co_manager_ids');
+            }
+            $out[] = $m;
+        }
+        return $out;
+    }
+
     public static function nextCode(): string
     {
         return Db::transaction(static function () {
@@ -549,12 +632,38 @@ final class Employees
             $extra = array_values(array_filter($extra, static fn ($p) => $p !== $primary && Organization::get('properties', $p)));
         }
 
+        // Joint managers: kept as they are when the input doesn't mention them. They need a supervisor beside them.
+        $co = null;
+        $coBefore = $before ? (self::coManagers()[$id] ?? []) : [];
+        $supervisorId = array_key_exists('supervisor_id', $d) ? $d['supervisor_id'] : ($before['supervisor_id'] ?? null);
+        if (array_key_exists('co_manager_ids', $in)) {
+            $co = self::cleanCoManagers($in['co_manager_ids'], $id, $supervisorId);
+            if ($co && !$supervisorId) {
+                throw new AppError('Choose a supervisor first, then who shares that role.', 400, 'supervisor_id');
+            }
+        } elseif ($coBefore && array_key_exists('supervisor_id', $d)) {
+            $co = $supervisorId ? array_values(array_diff($coBefore, [$supervisorId])) : [];
+        }
+        if ($co === $coBefore) {
+            $co = null;
+        }
+
+        $returned = $before && $before['status'] === 'terminated' && ($d['status'] ?? 'terminated') !== 'terminated';
+        $rehired = $returned && !empty($d['hire_date']) && $d['hire_date'] > ($before['hire_date'] ?? '');
+
         $code = $before ? null : self::nextCode();
-        Db::transaction(static function () use (&$id, $before, $d, $extra, $source, $in, $code) {
+        Db::transaction(static function () use (&$id, $before, $d, $extra, $source, $in, $code, $co, $coBefore, $returned, $rehired) {
+            if ($returned) {
+                Separations::onReturn($before, $rehired);
+            }
             if ($before) {
                 Db::update('employees', $d, 'id = :id', ['id' => $id]);
                 $changes = Audit::diff($before, $d);
                 unset($changes['updated_at']);
+                if ($co !== null) {
+                    $names = static fn (array $ids) => implode(', ', array_map(static fn ($m) => ($r = self::row($m)) ? self::displayName($r) : "#$m", $ids)) ?: null;
+                    $changes['co_managers'] = ['from' => $names($coBefore), 'to' => $names($co)];
+                }
                 if ($changes) {
                     Audit::log('person_update', 'employee', $id, 'Updated ' . self::displayName(array_merge($before, $d)), $changes);
                 }
@@ -570,6 +679,12 @@ final class Employees
                 Db::run('DELETE FROM employee_properties WHERE employee_id = ?', [$id]);
                 foreach ($extra as $pid) {
                     Db::run('INSERT INTO employee_properties (employee_id, property_id) VALUES (?, ?)', [$id, $pid]);
+                }
+            }
+            if ($co !== null) {
+                Db::run('DELETE FROM employee_managers WHERE employee_id = ?', [$id]);
+                foreach ($co as $i => $m) {
+                    Db::insert('employee_managers', ['employee_id' => $id, 'manager_id' => $m, 'sort' => $i]);
                 }
             }
             if (array_key_exists('verified', $in)) {
@@ -595,17 +710,22 @@ final class Employees
         self::flush();
     }
 
-    /** Remove a record entirely. Only for records created by mistake (no history to keep). */
+    /** Remove a record entirely. Only for one added by mistake: people who leave are archived, never deleted. */
     public static function delete(int $id): void
     {
         $r = self::row($id);
         if (!$r) {
             throw AppError::notFound();
         }
+        if ($r['status'] === 'terminated' || Db::value('SELECT COUNT(*) FROM employee_separations WHERE employee_id = ?', [$id]) || Db::value('SELECT COUNT(*) FROM employee_documents WHERE employee_id = ?', [$id])) {
+            throw new AppError('Past employees, and anyone with employment history or documents, are kept. They can’t be deleted.');
+        }
         $refs = (int) Db::value('SELECT COUNT(*) FROM employees WHERE supervisor_id = ? OR dotted_line_id = ? OR celebration_owner_id = ?', [$id, $id, $id])
+            + (int) Db::value('SELECT COUNT(*) FROM employee_managers WHERE manager_id = ?', [$id])
+            + (int) Db::value('SELECT COUNT(*) FROM org_overseers WHERE employee_id = ?', [$id])
             + (int) Db::value('SELECT COUNT(*) FROM notification_items WHERE employee_id = ?', [$id]);
         if ($refs) {
-            throw new AppError('Other records point to this person (reports, owners or sent notifications). Mark them as a former employee instead.');
+            throw new AppError('Other records point to this person (reports, divisions, owners or sent notifications). Set their last day instead, and they move to Past employees.');
         }
         Db::run('UPDATE properties SET manager_id = NULL WHERE manager_id = ?', [$id]);
         Db::run('UPDATE users SET employee_id = NULL WHERE employee_id = ?', [$id]);

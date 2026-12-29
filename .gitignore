@@ -3,6 +3,7 @@
 !/storage/logs/.gitkeep
 /storage/photos/*
 !/storage/photos/.gitkeep
+/storage/documents/
 /storage/backups/
 /storage/*.lock
 # Personnel data never goes into Git

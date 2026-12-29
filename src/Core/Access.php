@@ -11,8 +11,9 @@ namespace Dwell\Core;
  * - Property manager / supervisor: only the people they are responsible for (see visibleIds()).
  * - Employee (future): the directory and org chart with basic fields only.
  *
- * Business entities are separate: only executives and system administrators who have been given
- * entity access (Users & access → Business entities) can open them, whatever their role allows.
+ * Two areas are separate: business entities, and separation records (why someone left, notes and
+ * documents). Only executives and system administrators who have been given access to them (Users &
+ * access) can open them, whatever their role allows.
  */
 final class Access
 {
@@ -26,8 +27,8 @@ final class Access
     /**
      * people.view          see people (scoped by visibleIds)
      * people.dates         see birthdays, hire dates, service years, celebration owner
-     * people.all           see everyone, including former employees
-     * people.edit          add / edit / deactivate people, photos
+     * people.all           see everyone, including past employees and upcoming last days
+     * people.edit          add and edit people, set a last day, photos
      * people.private       internal notes, HR IDs, birth year (when stored)
      * celebrations.view    dashboard and celebrations calendar
      * celebrations.status  mark a celebration planned / completed
@@ -40,6 +41,8 @@ final class Access
      * audit.view           audit log
      * entities.view        business entities: map, profiles, registrations, deadlines (granted per person)
      * entities.edit        add and change business entities, import the entity workbook (granted per person)
+     * separations.view     separation type and notes, employee documents (granted per person)
+     * separations.edit     record them, upload and remove documents (granted per person)
      */
     private const PERMISSIONS = [
         'system_admin' => ['*'],
@@ -48,8 +51,12 @@ final class Access
         'employee'     => ['people.view'],
     ];
 
-    /** Roles that can be given business-entity access. */
-    public const ENTITY_ROLES = ['system_admin', 'executive'];
+    /** Areas opened person by person, whatever the role: permission area => column on users. */
+    public const GRANTS = ['entities' => 'entity_access', 'separations' => 'separation_access'];
+    public const GRANT_LEVELS = ['none', 'view', 'edit'];
+
+    /** Roles that can be given those areas. */
+    public const GRANT_ROLES = ['system_admin', 'executive'];
 
     /** @var array<int, int[]|null> */
     private static array $visibleCache = [];
@@ -59,13 +66,14 @@ final class Access
         if (!$user || empty($user['is_active'])) {
             return false;
         }
-        // Checked before the administrator's "everything": entity access is a separate, per-person grant.
-        if (str_starts_with($permission, 'entities.')) {
-            if (!in_array($user['role'], self::ENTITY_ROLES, true)) {
+        // Checked before the administrator's "everything": these are separate, per-person grants.
+        [$area, $action] = explode('.', $permission, 2) + [1 => ''];
+        if (isset(self::GRANTS[$area])) {
+            if (!in_array($user['role'], self::GRANT_ROLES, true)) {
                 return false;
             }
-            $grant = $user['entity_access'] ?? 'none';
-            return $permission === 'entities.view' ? in_array($grant, ['view', 'edit'], true) : $grant === 'edit';
+            $grant = $user[self::GRANTS[$area]] ?? 'none';
+            return $action === 'view' ? in_array($grant, ['view', 'edit'], true) : $grant === 'edit';
         }
         $perms = self::PERMISSIONS[$user['role']] ?? [];
         return in_array('*', $perms, true) || in_array($permission, $perms, true);
@@ -85,7 +93,7 @@ final class Access
     {
         $all = ['people.view', 'people.dates', 'people.all', 'people.edit', 'people.private', 'celebrations.view', 'celebrations.status',
             'notifications.view', 'notifications.manage', 'import.run', 'org.manage', 'users.manage', 'settings.manage', 'audit.view',
-            'entities.view', 'entities.edit'];
+            'entities.view', 'entities.edit', 'separations.view', 'separations.edit'];
         return array_values(array_filter($all, static fn ($p) => self::can($user, $p)));
     }
 
@@ -96,8 +104,8 @@ final class Access
 
     /**
      * Employee IDs this user may see, or null for "everyone".
-     * Managers see: themselves; everyone below them in the reporting chain; their dotted-line
-     * reports; people at properties they manage or are scoped to; people they are the named
+     * Managers see: themselves; everyone below them in the reporting chain (including people they
+     * manage jointly with someone else); their dotted-line reports; people at properties they manage or are scoped to; people they are the named
      * celebration owner for; and people employed by entities they are scoped to.
      */
     public static function visibleIds(array $user): ?array
@@ -123,6 +131,9 @@ final class Access
             if ($r['supervisor_id']) {
                 $children[(int) $r['supervisor_id']][] = (int) $r['id'];
             }
+        }
+        foreach (Db::all('SELECT employee_id, manager_id FROM employee_managers') as $m) {
+            $children[(int) $m['manager_id']][] = (int) $m['employee_id'];
         }
         $propertyIds = [];
         $entityIds = [];

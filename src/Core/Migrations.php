@@ -39,6 +39,38 @@ final class Migrations
             Db::run('ALTER TABLE entity_registrations ADD COLUMN account_number VARCHAR(60) NULL AFTER file_number');
             $done[] = 'added account numbers to registrations';
         }
+        // Past employees and shared leadership (the new tables come from schema.sql).
+        if (!self::hasColumn('users', 'separation_access')) {
+            Db::run("ALTER TABLE users ADD COLUMN separation_access ENUM('none','view','edit') NOT NULL DEFAULT 'none' AFTER entity_access");
+            $done[] = 'added separation-record access to accounts (nobody has it until an administrator grants it)';
+        }
+        if (!self::hasColumn('employees', 'placement_note')) {
+            Db::run('ALTER TABLE employees ADD COLUMN placement_note VARCHAR(255) NULL AFTER dotted_line_id');
+            // From now on a last day in the past means someone has left. A current person can only have one
+            // left over from an earlier period, so it is kept as history instead of moving them out.
+            foreach (Db::all("SELECT id, term_date FROM employees WHERE status <> 'terminated' AND term_date IS NOT NULL AND term_date < ?", [Time::today()]) as $r) {
+                Db::insert('employee_separations', ['employee_id' => $r['id'], 'last_day' => $r['term_date'], 'returned_on' => Time::today(),
+                    'created_at' => Time::nowDb(), 'updated_at' => Time::nowDb()]);
+                Db::run('UPDATE employees SET term_date = NULL WHERE id = ?', [$r['id']]);
+            }
+            $done[] = 'added past-employee records and org-chart placement notes';
+        }
+        $structure = [
+            ['entities', 'oversight_entity_id', 'brand_id', 'fk_entities_oversight', 'entities'],
+            ['properties', 'parent_id', 'brand_id', 'fk_properties_parent', 'properties'],
+            ['departments', 'entity_id', 'name', 'fk_departments_entity', 'entities'],
+        ];
+        $added = false;
+        foreach ($structure as [$table, $column, $after, $key, $target]) {
+            if (!self::hasColumn($table, $column)) {
+                Db::run("ALTER TABLE $table ADD COLUMN $column INT UNSIGNED NULL AFTER $after,
+                    ADD CONSTRAINT $key FOREIGN KEY ($column) REFERENCES $target (id) ON DELETE SET NULL");
+                $added = true;
+            }
+        }
+        if ($added) {
+            $done[] = 'added company structure (divisions, property groups and who oversees them)';
+        }
         return $done;
     }
 

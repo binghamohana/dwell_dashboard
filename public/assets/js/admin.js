@@ -188,10 +188,12 @@
 
   var ORG = {
     brands: { label: 'Companies', one: 'company', help: 'The brands people belong to (Dwell Communities, 58 Place). Their color is used across the org chart.' },
-    entities: { label: 'Legal entities', one: 'legal entity', help: 'Employers of record. Import spellings are listed as “Also known as”, so future imports match automatically.' },
+    entities: { label: 'Legal entities', one: 'legal entity', help: 'Employers of record, and who oversees each one. The org chart’s Structure view is built from these.' },
     properties: { label: 'Properties & offices', one: 'property or office', help: 'Where people work. The property manager is the fallback celebration owner when a supervisor isn’t available.' },
-    departments: { label: 'Departments', one: 'department', help: 'Functional teams (Maintenance, Leasing, Accounting…).' }
+    departments: { label: 'Departments', one: 'department', help: 'Teams used across companies (Maintenance, Leasing…), and departments inside one legal entity (such as Construction).' }
   };
+
+  var OVERSEEN = { entities: true, departments: true };
 
   DC.views['admin/organization'] = function ($main, sub) {
     var tab = ORG[sub[0]] ? sub[0] : 'brands';
@@ -212,8 +214,13 @@
       } else {
         h += '<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th class="hide-sm">Details</th><th class="num">People</th><th></th></tr></thead><tbody>' + rows.map(function (r) {
           var det = [];
+          var nameIn = function (list, id) { var x = id && DC.byId(lists[list], id); return x ? x.name : ''; };
+          if (r.oversight_entity_id) det.push('Under ' + nameIn('entities', r.oversight_entity_id));
+          if (r.parent_id) det.push('Part of ' + nameIn('properties', r.parent_id));
+          if (r.entity_id) det.push('Department of ' + nameIn('entities', r.entity_id));
+          if ((r.overseers || []).length) det.push('Overseen by ' + r.overseers.map(function (o) { return o.name + (o.label ? ' (' + o.label + ')' : '') + (o.left ? ' — has left' : ''); }).join(', '));
           if (tab === 'entities') { det.push({ employer: 'Employer', contractor: 'Contractors (1099)', other: 'Other' }[r.kind]); var b = DC.byId(lists.brands, r.brand_id); if (b) det.push(b.name); }
-          if (tab === 'properties') { det.push({ property: 'Property', office: 'Office', team: 'Team', other: 'Other' }[r.kind]); var b2 = DC.byId(lists.brands, r.brand_id); if (b2) det.push(b2.name); if (r.manager_id) { var m = people.filter(function (p) { return p.id === r.manager_id; })[0]; det.push('Manager: ' + (m ? m.name : '#' + r.manager_id)); } }
+          if (tab === 'properties') { det.push({ property: 'Property', office: 'Office', team: 'Team', other: 'Other' }[r.kind]); var b2 = DC.byId(lists.brands, r.brand_id); if (b2) det.push(b2.name); if (r.manager) det.push('Manager: ' + r.manager.name + (r.manager.left ? ' (has left)' : '')); }
           if (r.aliases) det.push('Also known as: ' + r.aliases.split('\n').join(', '));
           return '<tr class="clickable' + (r.is_active ? '' : ' is-off') + '" data-id="' + r.id + '"><td>' + (tab === 'brands' ? '<span class="color-dot" style="--c:' + esc(r.color) + '"></span>' : '') + '<strong>' + esc(r.name) + '</strong>' +
             (r.short_name ? ' <span class="muted">(' + esc(r.short_name) + ')</span>' : '') + (r.is_active ? '' : ' <span class="badge outline">Inactive</span>') + (r.legal_name ? '<div class="sub">' + esc(r.legal_name) + '</div>' : '') + '</td>' +
@@ -225,24 +232,36 @@
 
     function edit(rec) {
       rec = rec || { is_active: true, color: '#2B4F86', kind: tab === 'entities' ? 'employer' : 'property', sort: 0 };
-      var personOpts = '<option value="">None</option>' + people.map(function (p) { return '<option value="' + p.id + '"' + (rec.manager_id === p.id ? ' selected' : '') + '>' + esc(p.name + (p.job_title ? ' — ' + p.job_title : '')) + '</option>'; }).join('');
+      var personOpts = '<option value="">None</option>' + (rec.manager && rec.manager.left ? '<option value="' + rec.manager.id + '" selected>' + esc(rec.manager.name) + ' (has left)</option>' : '') + people.map(function (p) { return '<option value="' + p.id + '"' + (rec.manager_id === p.id ? ' selected' : '') + '>' + esc(p.name + (p.job_title ? ' — ' + p.job_title : '')) + '</option>'; }).join('');
       var h = '<form novalidate><div class="field"><label>Name</label><input class="input" name="name" value="' + esc(rec.name || '') + '" maxlength="160"></div>';
       if (tab === 'brands') h += '<div class="field"><label>Color</label><div style="display:flex;gap:8px;align-items:center"><input type="color" name="colorpick" value="' + esc(rec.color) + '" style="width:48px;height:40px;border:1px solid var(--line);border-radius:8px;padding:2px;background:#fff"><input class="input" name="color" value="' + esc(rec.color) + '" maxlength="7" style="max-width:130px"></div></div>';
       if (tab === 'entities') {
         h += '<div class="field"><label>Full legal name <span class="opt">(optional)</span></label><input class="input" name="legal_name" value="' + esc(rec.legal_name || '') + '"></div><div class="row">' +
           '<div class="field"><label>Type</label><select class="select" name="kind"><option value="employer">Employer</option><option value="contractor">Contractors (1099 / vendors)</option><option value="other">Other</option></select></div>' +
-          '<div class="field"><label>Company</label><select class="select" name="brand_id">' + DC.options(lists.brands, rec.brand_id, 'None') + '</select></div></div>';
+          '<div class="field"><label>Company</label><select class="select" name="brand_id">' + DC.options(lists.brands, rec.brand_id, 'None') + '</select></div></div>' +
+          '<div class="field"><label>Under the oversight of <span class="opt">(optional)</span></label><select class="select" name="oversight_entity_id">' +
+          DC.options(lists.entities.filter(function (x) { return x.id !== rec.id && x.kind !== 'contractor' && (!x.business_only || x.id === rec.oversight_entity_id); }), rec.oversight_entity_id, 'None') +
+          '</select><div class="field-hint">Where it sits on the org chart. This isn’t ownership, which is kept under Entities.</div></div>';
       }
+      if (tab === 'departments') {
+        h += '<div class="field"><label>Department of <span class="opt">(optional)</span></label><select class="select" name="entity_id">' +
+          DC.options(lists.entities.filter(function (x) { return x.kind !== 'contractor' && (!x.business_only || x.id === rec.entity_id); }), rec.entity_id, 'Used across companies') +
+          '</select><div class="field-hint">Choose a legal entity to show this as a department inside it on the org chart, such as Construction.</div></div>';
+      }
+      if (OVERSEEN[tab]) h += '<div class="field"><span class="field-label">Overseen by <span class="opt">(optional)</span></span><div class="js-overseers"></div><div class="field-hint">Several people can share this as equals. Their part is optional, such as “Executive oversight”.</div></div>';
       if (tab === 'properties') {
         h += '<div class="row"><div class="field"><label>Short name <span class="opt">(optional)</span></label><input class="input" name="short_name" value="' + esc(rec.short_name || '') + '" maxlength="60"></div>' +
           '<div class="field"><label>Type</label><select class="select" name="kind"><option value="property">Property</option><option value="office">Office</option><option value="team">Team (e.g. landscape crew)</option><option value="other">Other</option></select></div></div>' +
           '<div class="row"><div class="field"><label>Company</label><select class="select" name="brand_id">' + DC.options(lists.brands, rec.brand_id, 'None') + '</select></div>' +
           '<div class="field"><label>Property manager</label><select class="select" name="manager_id">' + personOpts + '</select></div></div>' +
+          '<div class="field"><label>Part of <span class="opt">(optional)</span></label><select class="select" name="parent_id">' +
+          DC.options(lists.properties.filter(function (x) { return x.id !== rec.id && !x.parent_id; }), rec.parent_id, 'On its own') + '</select><div class="field-hint">For properties run together under one manager.</div></div>' +
           '<div class="field"><label>Address <span class="opt">(optional)</span></label><input class="input" name="address" value="' + esc(rec.address || '') + '" maxlength="255"></div>';
       }
       if (tab !== 'brands') h += '<div class="field"><label>Also known as <span class="opt">(one per line)</span></label><textarea class="textarea" name="aliases" rows="3">' + esc(rec.aliases || '') + '</textarea><div class="field-hint">Spellings used in HR spreadsheets, so imports match this record.</div></div>';
       h += '<div class="row"><div class="field"><label>Sort order</label><input class="input" name="sort" inputmode="numeric" value="' + esc(rec.sort || 0) + '"></div><div class="field"><label>&nbsp;</label><label class="check"><input type="checkbox" name="is_active"' + (rec.is_active ? ' checked' : '') + '> Active</label></div></div></form>';
       var $f = $(h);
+      var $overseers = OVERSEEN[tab] ? DC.peoplePicker(rec.overseers, people, { label: 'Their part (optional)', add: 'Add a person' }).appendTo($f.find('.js-overseers')) : null;
       $f.find('[name=kind]').val(rec.kind);
       $f.on('input', '[name=colorpick]', function () { $f.find('[name=color]').val(this.value.toUpperCase()); });
       var $save = $('<button type="button" class="btn">Save</button>');
@@ -260,6 +279,7 @@
           if (this.name === 'colorpick') return;
           data[this.name] = this.type === 'checkbox' ? this.checked : $(this).val();
         });
+        if ($overseers) data.overseers = $overseers.data('value')();
         DC.formErrors($f, null);
         DC.busy($save, DC.post('org.save', { table: tab, record: data }), 'Saving…').then(function (r) {
           lists = S.lists = r.lists; d.close(); render(); DC.toast('Saved.');
@@ -277,8 +297,8 @@
   // ================================================================== users & access
 
   var ROLE_HELP = {
-    system_admin: 'Everything: people records, imports, settings, email mode, users and the audit log. Business entities only with entity access below.',
-    executive: 'Sees the whole organization (read-only) and can receive the organization-wide monthly report. Business entities only with entity access below.',
+    system_admin: 'Everything: people records, imports, settings, email mode, users and the audit log. Business entities and separation records only with the access below.',
+    executive: 'Sees the whole organization (read-only) and can receive the organization-wide monthly report. Business entities and separation records only with the access below.',
     manager: 'Sees only the people they’re responsible for: their reporting line, properties they manage or are given below, and people they’re the celebration owner for.',
     employee: 'Future: the directory and org chart with basic details only (no dates).'
   };
@@ -302,7 +322,8 @@
         return '<tr class="clickable' + (u.is_active ? '' : ' is-off') + '" data-id="' + u.id + '"><td><strong>' + esc(u.name) + '</strong><div class="sub">' + esc(u.email) + '</div></td>' +
           '<td>' + esc(u.role_label) + (scopes.length ? '<div class="sub">+ ' + esc(scopes.join(', ')) + '</div>' : '') +
           (u.org_report ? '<div class="sub">Gets organization report</div>' : '') + (u.alerts ? '<div class="sub">Gets admin alerts</div>' : '') +
-          (u.entity_access && u.entity_access !== 'none' ? '<div class="sub">Business entities: ' + (u.entity_access === 'edit' ? 'view and edit' : 'view') + '</div>' : '') + '</td>' +
+          (u.entity_access && u.entity_access !== 'none' ? '<div class="sub">Business entities: ' + (u.entity_access === 'edit' ? 'view and edit' : 'view') + '</div>' : '') +
+          (u.separation_access && u.separation_access !== 'none' ? '<div class="sub">Separation records: ' + (u.separation_access === 'edit' ? 'view and edit' : 'view') + '</div>' : '') + '</td>' +
           '<td class="hide-sm">' + (u.employee ? esc(u.employee.name) : '<span class="muted">—</span>') + '</td>' +
           '<td class="hide-sm nowrap">' + (u.last_login_at ? esc(DC.date.stamp(u.last_login_at, S.tz)) : (u.has_password || u.google_linked ? 'Never' : '<span class="badge warn">Invited</span>')) + '</td>' +
           '<td>' + (u.is_active ? '' : '<span class="badge outline">Disabled</span>') + '</td></tr>';
@@ -321,7 +342,10 @@
         '<div class="field js-scopes"><span class="field-label">Also sees everyone at</span><div class="check-grid">' + S.lists.properties.map(function (p) {
           return '<label class="check"><input type="checkbox" name="scope" value="' + p.id + '"' + (scopeIds.indexOf(p.id) !== -1 ? ' checked' : '') + '> ' + esc(p.name) + '</label>';
         }).join('') + '</div></div>' +
-        '<div class="field js-entity-access"><label>Business entities</label><select class="select" name="entity_access">' +
+        '<div class="field js-grants"><label>Separation records</label><select class="select" name="separation_access">' +
+          [['none', 'No access'], ['view', 'Can view'], ['edit', 'Can view and edit']].map(function (o) { return '<option value="' + o[0] + '"' + ((u.separation_access || 'none') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+          '</select><div class="field-hint">Confidential: why someone left, notes, and employee documents. Only executives and system administrators can be given access.</div></div>' +
+        '<div class="field js-grants"><label>Business entities</label><select class="select" name="entity_access">' +
           [['none', 'No access'], ['view', 'Can view (including EINs, which are logged)'], ['edit', 'Can view and edit, and import the entity workbook']].map(function (o) { return '<option value="' + o[0] + '"' + ((u.entity_access || 'none') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
           '</select><div class="field-hint">Legal details, registrations, filing deadlines and ownership. Only executives and system administrators can be given access.</div></div>' +
         '<div class="checks"><label class="check js-orgreport"><input type="checkbox" name="org_report"' + (u.org_report ? ' checked' : '') + '> Send them the organization-wide monthly report</label>' +
@@ -334,7 +358,7 @@
         $f.find('.js-scopes').toggle(r === 'manager');
         $f.find('.js-orgreport').toggle(r === 'system_admin' || r === 'executive');
         $f.find('.js-alerts').toggle(r === 'system_admin');
-        $f.find('.js-entity-access').toggle(r === 'system_admin' || r === 'executive');
+        $f.find('.js-grants').toggle(r === 'system_admin' || r === 'executive');
       }
       $f.on('change', '[name=role]', roleUi);
       roleUi();
@@ -352,12 +376,14 @@
           org_report: $f.find('[name=org_report]').is(':checked'), alerts: $f.find('[name=alerts]').is(':checked'), is_active: $f.find('[name=is_active]').is(':checked'),
           send_invite: $f.find('[name=send_invite]').is(':checked'),
           entity_access: role === 'system_admin' || role === 'executive' ? $f.find('[name=entity_access]').val() : 'none',
+          separation_access: role === 'system_admin' || role === 'executive' ? $f.find('[name=separation_access]').val() : 'none',
           scopes: role === 'manager' ? $f.find('[name=scope]:checked').map(function () { return { scope: 'property', id: +this.value }; }).get() : []
         };
         DC.formErrors($f, null);
         DC.busy($save, DC.post('users.save', data), 'Saving…').then(function (r) {
           users = r.users; render(); d.close();
           if (r.link) showLink(r.link, data.email, true); else DC.toast('Saved.');
+          if (u.id === S.me.id) DC.refreshMe(); // their own access may have changed
         }).catch(function (err) { DC.formErrors($f, err); });
       });
     }
@@ -396,7 +422,7 @@
         '<div class="panel"><h2>Celebration rules</h2><p class="panel-sub">How dates are counted. Documented in docs/POLICIES.md.</p>' +
           '<div class="row"><div class="field"><label>February 29 in non-leap years</label><select class="select" name="feb29_rule"><option value="feb28">Celebrate on February 28</option><option value="mar1">Celebrate on March 1</option></select></div>' +
           '<div class="field"><label>Count work anniversaries from</label><select class="select" name="anniversary_from"><option value="hire_date">The most recent hire date (rehires start again)</option><option value="original_hire_date">The original hire date, when there is one</option></select></div></div>' +
-          '<div class="checks">' + chk('celebrate_contractors', 'Include contractors and vendors (1099) in celebrations', 'They always appear in the directory and org chart.') +
+          '<div class="checks">' + chk('celebrate_contractors', 'Include 1099 contractors in celebrations', 'They always appear in the directory and org chart.') +
           chk('store_birth_year', 'Keep the year of birth', 'Off (recommended): only the month and day are stored; imports check the year for mistakes and then discard it. Turning this off erases any stored years. Years and ages are never shown in emails or charts.') + '</div></div>' +
         '<div class="panel"><h2>Emails</h2><p class="panel-sub">Whether emails go to real people is set on the Notifications page (Off / Test / Live).</p>' +
           '<div class="row"><div class="field"><label>Daily send time (' + esc(s.timezone) + ')</label><input class="input" type="time" name="send_time" value="' + esc(s.send_time) + '"></div>' +
@@ -412,7 +438,7 @@
           '<div class="field"><label>Day-of message</label><textarea class="textarea" name="day_of_note" rows="2">' + esc(s.day_of_note) + '</textarea></div>' +
           '<div class="section-title">Routing</div><div class="checks">' +
           chk('owner_escalate', 'If a supervisor position is vacant, remind the next manager up', 'Otherwise the property manager is used, and if there’s nobody, administrators are alerted.') +
-          chk('notify_dotted_line', 'Copy dotted-line managers on reminders') + '</div></div>' +
+          chk('notify_dotted_line', 'Copy their other managers on reminders (joint and dotted-line)') + '</div></div>' +
         '<div class="panel"><h2>General &amp; data</h2><div class="row">' +
           '<div class="field"><label>Portal name</label><input class="input" name="portal_name" value="' + esc(s.portal_name) + '"></div>' +
           '<div class="field"><label>Organization name</label><input class="input" name="org_name" value="' + esc(s.org_name) + '"></div>' +

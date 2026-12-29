@@ -43,16 +43,18 @@ try {
     $line(count($tables) >= 15, count($tables) . ' tables (run php bin/install.php if this is low)');
     $line(Db::value("SHOW TABLES LIKE 'entity_guides'") !== null && Db::value("SHOW COLUMNS FROM entity_obligations LIKE 'guide_id'") !== null,
         'business entity tables (run php bin/install.php after updating)');
+    $line(Db::value("SHOW TABLES LIKE 'employee_separations'") !== null && Db::value("SHOW COLUMNS FROM departments LIKE 'entity_id'") !== null,
+        'past-employee and company-structure tables (run php bin/install.php after updating)');
     $line((int) Db::value("SELECT COUNT(*) FROM users WHERE role = 'system_admin' AND is_active = 1") > 0, 'at least one active system administrator');
-    echo '        ' . Db::value("SELECT COUNT(*) FROM employees WHERE status <> 'terminated'") . " current people on record\n";
+    echo '        ' . Db::value("SELECT COUNT(*) FROM employees WHERE status <> 'terminated'") . " current people on record, " . Db::value("SELECT COUNT(*) FROM employees WHERE status = 'terminated'") . " past\n";
 } catch (Throwable $e) {
     $line(false, 'database: ' . $e->getMessage());
 }
 
 echo "\nFolders\n";
-foreach (['storage/logs', 'storage/photos'] as $dir) {
+foreach (['storage/logs', 'storage/photos', 'storage/documents'] as $dir) {
     $path = DC_ROOT . '/' . $dir;
-    $line(is_dir($path) && is_writable($path), "$dir is writable", $dir === 'storage/backups');
+    $line(is_dir($path) && is_writable($path), "$dir is writable");
 }
 
 echo "\nBackground tasks and email\n";

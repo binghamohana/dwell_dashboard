@@ -4,19 +4,21 @@ declare(strict_types=1);
 namespace Dwell\Core;
 
 /**
- * Who changed what, when. Visible to system administrators only. Birthdays are recorded as
- * "changed" without their values, so the log never becomes a second copy of personal data.
+ * Who changed what, when. Visible to system administrators only. Birthdays, and anything about why
+ * someone left, are recorded as "changed" without their values, so the log never becomes a second copy
+ * of personal data.
  */
 final class Audit
 {
     public const REDACT = ['birth_month', 'birth_day', 'birth_year', 'notes', 'password_hash', 'ein'];
 
-    public static function log(string $action, ?string $subjectType, ?int $subjectId, string $summary, ?array $details = null): void
+    /** $bySystem: something the app does by itself, whoever happens to be signed in at the time. */
+    public static function log(string $action, ?string $subjectType, ?int $subjectId, string $summary, ?array $details = null, bool $bySystem = false): void
     {
-        $user = Auth::current();
+        $user = $bySystem ? null : Auth::current();
         Db::insert('audit_log', [
             'user_id'      => $user['id'] ?? null,
-            'actor'        => mb_substr($user ? $user['email'] : (PHP_SAPI === 'cli' ? 'system' : 'anonymous'), 0, 190),
+            'actor'        => mb_substr($user ? $user['email'] : ($bySystem || PHP_SAPI === 'cli' ? 'system' : 'anonymous'), 0, 190),
             'action'       => mb_substr($action, 0, 64),
             'subject_type' => $subjectType,
             'subject_id'   => $subjectId,

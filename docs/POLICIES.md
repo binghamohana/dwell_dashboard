@@ -6,9 +6,10 @@ conservative and are listed in [DECISIONS.md](DECISIONS.md) for leadership to co
 
 ## Who is celebrated
 
-- People whose status is **Active**. Former employees and people **on leave** are not.
-- Contractors and vendors (1099, or classification "Contractor / vendor") are listed in the directory
-  and org chart but **not celebrated** by default **(setting: Include contractors)**.
+- People whose status is **Active**. Past employees and people **on leave** are not. When someone's last
+  day is known, nothing after it is celebrated.
+- 1099 contractors (employed through the 1099 record, or classification "1099 contractor") are listed in the
+  directory and org chart but **not celebrated** by default **(setting: Include contractors)**.
 - Anyone can be opted out of birthday or anniversary celebrations individually (person record →
   "Celebrate their birthday" / "…work anniversary"), for example if they prefer not to be.
 - A birthday that falls before someone's start date is skipped (they weren't on the team yet).
@@ -42,8 +43,8 @@ Worked out each time a message is prepared, so changes take effect immediately:
 
 1. An **owner assigned** on the person's record (for special cases such as regional staff or shared roles).
 2. Otherwise their **direct supervisor**.
-3. If the supervisor isn't available (former employee, on leave, no work email, or none recorded): the
-   **manager of their primary property**.
+3. If the supervisor isn't available (past employee, on leave, no work email, or none recorded): someone who
+   **shares the supervisor's role** ("Also reports to"), then the **manager of their primary property**.
 4. If there's still nobody: the **next manager up** the reporting chain **(setting)**.
 5. If there's nobody at all, the celebration is flagged **No owner** on the dashboard and calendar, and
    the designated administrators get an alert before the date (once per celebration).
@@ -79,11 +80,22 @@ typing `GO LIVE`. The switch is recorded in the audit log and can be reversed at
 Owners and executives can mark a celebration **Planned**, **Celebrated** or **Skipped**, with a note.
 An email being delivered is not taken as proof that anyone celebrated.
 
+## When someone leaves
+
+- They are on the team **through their last day** and a past employee from the day after.
+- A last day nobody knows is left blank and flagged **To confirm**. No date is ever made up, including when
+  an import moves someone who isn't in the file.
+- Why they left, the notes and their documents are confidential: only executives and administrators who were
+  given **separation-record access** can see them, and each opened document is recorded.
+
 ## Data retention
 
 - Uploaded spreadsheets are deleted as soon as they are read. Their rows stay in the database only until
   the import is applied or discarded; unreviewed previews are erased after 30 days **(setting)**.
 - Email history (including message bodies) is kept for 2 years **(setting)**, then deleted.
-- Former employees stay on record (status "Former employee") so history and reporting are kept; records
-  created by mistake can be deleted by an administrator.
+- **Past employees are archived, never deleted.** Their record keeps the previous title, division, location,
+  manager, start date and last day, and their documents. Only a record added by mistake, with no history or
+  documents, can be deleted by an administrator.
+- Documents on an employee's record stay until someone with separation-record access removes them; the file
+  is then erased (copies remain in the nightly backups for up to 14 days).
 - Nightly backups are kept for 14 days on the server (`storage/backups`, owner-only permissions).

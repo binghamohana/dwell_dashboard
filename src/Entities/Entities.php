@@ -315,13 +315,14 @@ final class Entities
             throw AppError::notFound();
         }
         if (Db::value('SELECT COUNT(*) FROM employees WHERE entity_id = ?', [$id])) {
-            throw new AppError('People records (current or former) list this entity as their employer. Change their employer first, or set the entity to Closed instead.');
+            throw new AppError('People records (current or past) list this entity as their employer. Change their employer first, or set the entity to Closed instead.');
         }
         if (Db::value("SELECT COUNT(*) FROM user_scopes WHERE scope = 'entity' AND scope_id = ?", [$id])) {
             throw new AppError('A user’s access is tied to this entity (Users & access). Remove that first.');
         }
         $owned = (int) Db::value('SELECT COUNT(*) FROM entity_relationships WHERE parent_entity_id = ?', [$id]);
         Db::run('DELETE FROM entities WHERE id = ?', [$id]);
+        Db::run("DELETE FROM org_overseers WHERE subject = 'entity' AND subject_id = ?", [$id]);
         Audit::log('entity_delete', 'entity', $id, 'Entity deleted: ' . $row['name'] . ($owned ? " (it was listed as an owner of $owned)" : ''));
         Organization::flush();
     }

@@ -10,7 +10,7 @@ use Dwell\Core\Settings;
  *
  * In order:
  *   1. The owner named on their record (an explicit override), if still valid.
- *   2. Their direct supervisor.
+ *   2. Their direct supervisor, or else someone who shares that role with the supervisor.
  *   3. The manager of their primary property.
  *   4. If the supervisor's position is vacant or they can't receive email, the next manager
  *      up the reporting chain (Settings → owner_escalate).
@@ -65,6 +65,13 @@ final class Owners
             $notes[] = 'Supervisor ' . ($sup ? Employees::displayName($sup) . ' ' : '') . $why($sup);
         }
 
+        foreach (Employees::coManagers()[(int) $person['id']] ?? [] as $id) {
+            $joint = $get($id);
+            if ($joint && self::isValid($joint, $person)) {
+                return ['id' => (int) $joint['id'], 'source' => 'joint', 'note' => implode('; ', $notes) ?: null];
+            }
+        }
+
         $prop = $person['property_id'] ? ($properties[(int) $person['property_id']] ?? null) : null;
         if ($prop && $prop['manager_id']) {
             $pm = $get($prop['manager_id']);
@@ -97,6 +104,7 @@ final class Owners
     public const SOURCES = [
         'assigned'         => 'Assigned owner',
         'supervisor'       => 'Direct supervisor',
+        'joint'            => 'Shares the supervisor’s role',
         'property_manager' => 'Property manager',
         'escalated'        => 'Next manager up (supervisor unavailable)',
     ];

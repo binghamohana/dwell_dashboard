@@ -34,13 +34,15 @@ CREATE TABLE IF NOT EXISTS entities (
   legal_name  VARCHAR(190) NULL,
   kind        ENUM('employer','contractor','other') NOT NULL DEFAULT 'employer',
   brand_id    INT UNSIGNED NULL,
+  oversight_entity_id INT UNSIGNED NULL,   -- where it sits on the org chart (not ownership: see entity_relationships)
   aliases     VARCHAR(1000) NULL,          -- other spellings seen in imports, one per line
   sort        SMALLINT     NOT NULL DEFAULT 0,
   is_active   TINYINT(1)   NOT NULL DEFAULT 1,
   created_at  DATETIME     NOT NULL,
   updated_at  DATETIME     NOT NULL,
   UNIQUE KEY uq_entities_name (name),
-  CONSTRAINT fk_entities_brand FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE SET NULL
+  CONSTRAINT fk_entities_brand FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE SET NULL,
+  CONSTRAINT fk_entities_oversight FOREIGN KEY (oversight_entity_id) REFERENCES entities (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Properties, offices and service teams ("divisions" in the HR file).
@@ -50,6 +52,7 @@ CREATE TABLE IF NOT EXISTS properties (
   short_name  VARCHAR(60)  NULL,
   kind        ENUM('property','office','team','other') NOT NULL DEFAULT 'property',
   brand_id    INT UNSIGNED NULL,
+  parent_id   INT UNSIGNED NULL,           -- the property group it is part of, when there is one
   address     VARCHAR(255) NULL,
   manager_id  INT UNSIGNED NULL,           -- employee who manages it (celebration owner fallback)
   aliases     VARCHAR(1000) NULL,
@@ -58,18 +61,21 @@ CREATE TABLE IF NOT EXISTS properties (
   created_at  DATETIME     NOT NULL,
   updated_at  DATETIME     NOT NULL,
   UNIQUE KEY uq_properties_name (name),
-  CONSTRAINT fk_properties_brand FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE SET NULL
+  CONSTRAINT fk_properties_brand FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE SET NULL,
+  CONSTRAINT fk_properties_parent FOREIGN KEY (parent_id) REFERENCES properties (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS departments (
   id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   name        VARCHAR(120) NOT NULL,
+  entity_id   INT UNSIGNED NULL,           -- the legal entity it is a division of (NULL = used across entities)
   aliases     VARCHAR(1000) NULL,
   sort        SMALLINT     NOT NULL DEFAULT 0,
   is_active   TINYINT(1)   NOT NULL DEFAULT 1,
   created_at  DATETIME     NOT NULL,
   updated_at  DATETIME     NOT NULL,
-  UNIQUE KEY uq_departments_name (name)
+  UNIQUE KEY uq_departments_name (name),
+  CONSTRAINT fk_departments_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------- employees
@@ -87,14 +93,15 @@ CREATE TABLE IF NOT EXISTS employees (
   entity_id             INT UNSIGNED NULL,          -- legal employing entity
   brand_id              INT UNSIGNED NULL,          -- affiliated brand (Dwell Communities / 58 Place)
   property_id           INT UNSIGNED NULL,          -- primary property or office
-  supervisor_id         INT UNSIGNED NULL,
+  supervisor_id         INT UNSIGNED NULL,          -- when several people share the role, the others are in employee_managers
   dotted_line_id        INT UNSIGNED NULL,
+  placement_note        VARCHAR(255) NULL,          -- set while their place on the org chart is waiting to be confirmed
   celebration_owner_id  INT UNSIGNED NULL,          -- explicit override; otherwise worked out (see Owners)
   classification        ENUM('full_time','part_time','contractor','temporary','other') NULL,
   status                ENUM('active','leave','terminated') NOT NULL DEFAULT 'active',
   hire_date             DATE NULL,                  -- most recent hire (the rehire date for rehires)
   original_hire_date    DATE NULL,                  -- first hire, when they worked here before
-  term_date             DATE NULL,
+  term_date             DATE NULL,                  -- last day; the day after it they become a past employee
   birth_month           TINYINT UNSIGNED NULL,
   birth_day             TINYINT UNSIGNED NULL,
   birth_year            SMALLINT UNSIGNED NULL,     -- kept only when Settings → store_birth_year allows
@@ -133,6 +140,71 @@ CREATE TABLE IF NOT EXISTS employee_properties (
   PRIMARY KEY (employee_id, property_id),
   CONSTRAINT fk_ep_employee FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE,
   CONSTRAINT fk_ep_property FOREIGN KEY (property_id) REFERENCES properties (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Managers who share the supervisor's role (joint leadership): equals, not extra levels.
+CREATE TABLE IF NOT EXISTS employee_managers (
+  employee_id  INT UNSIGNED NOT NULL,
+  manager_id   INT UNSIGNED NOT NULL,
+  sort         SMALLINT     NOT NULL DEFAULT 0,
+  PRIMARY KEY (employee_id, manager_id),
+  KEY ix_em_manager (manager_id),
+  CONSTRAINT fk_em_employee FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE,
+  CONSTRAINT fk_em_manager FOREIGN KEY (manager_id) REFERENCES employees (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Who oversees a legal entity or a department. Several people can share it. (A property has one
+-- manager: properties.manager_id.)
+CREATE TABLE IF NOT EXISTS org_overseers (
+  subject      ENUM('entity','department') NOT NULL,
+  subject_id   INT UNSIGNED NOT NULL,
+  employee_id  INT UNSIGNED NOT NULL,
+  label        VARCHAR(80)  NULL,          -- what they oversee, e.g. Executive oversight
+  sort         SMALLINT     NOT NULL DEFAULT 0,
+  PRIMARY KEY (subject, subject_id, employee_id),
+  KEY ix_oo_employee (employee_id),
+  CONSTRAINT fk_oo_employee FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Separation records: confidential, only for people given access (users.separation_access). While someone
+-- is a past employee, their record itself holds the last day, title, employer and location. If they come
+-- back, those details are copied here and returned_on is set, so the earlier period is kept as history.
+CREATE TABLE IF NOT EXISTS employee_separations (
+  id               INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  employee_id      INT UNSIGNED NOT NULL,
+  type             ENUM('resigned','terminated','contract_ended','other') NULL,  -- NULL = to confirm
+  notes            TEXT NULL,
+  returned_on      DATE NULL,                  -- NULL = the current separation
+  was_mistake      TINYINT(1) NOT NULL DEFAULT 0, -- they never left; kept only because a type or notes had been written
+  start_date       DATE NULL,                  -- the rest is filled in when they come back
+  last_day         DATE NULL,
+  job_title        VARCHAR(160) NULL,
+  entity_name      VARCHAR(160) NULL,
+  department_name  VARCHAR(120) NULL,
+  property_name    VARCHAR(160) NULL,
+  supervisor_name  VARCHAR(190) NULL,
+  created_at       DATETIME NOT NULL,
+  updated_at       DATETIME NOT NULL,
+  updated_by       INT UNSIGNED NULL,
+  KEY ix_es_employee (employee_id, returned_on),
+  CONSTRAINT fk_es_employee FOREIGN KEY (employee_id) REFERENCES employees (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Employee records and documents (letters, agreements): the files are in storage/documents, outside the
+-- web folder, and open only for people with access to separation records.
+CREATE TABLE IF NOT EXISTS employee_documents (
+  id            INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  employee_id   INT UNSIGNED NOT NULL,
+  title         VARCHAR(160) NOT NULL,
+  file_name     VARCHAR(190) NOT NULL,         -- the name it was uploaded with
+  stored_as     CHAR(32)     NOT NULL,
+  mime          VARCHAR(120) NOT NULL,
+  size          INT UNSIGNED NOT NULL,
+  uploaded_by   INT UNSIGNED NULL,
+  created_at    DATETIME NOT NULL,
+  UNIQUE KEY uq_ed_stored (stored_as),
+  KEY ix_ed_employee (employee_id),
+  CONSTRAINT fk_ed_employee FOREIGN KEY (employee_id) REFERENCES employees (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------- business entities
@@ -334,6 +406,7 @@ CREATE TABLE IF NOT EXISTS users (
   org_report       TINYINT(1)   NOT NULL DEFAULT 0,  -- receives the organization-wide monthly report
   alerts           TINYINT(1)   NOT NULL DEFAULT 0,  -- receives "no celebration owner" and delivery-failure alerts
   entity_access    ENUM('none','view','edit') NOT NULL DEFAULT 'none',  -- business entities (executives and administrators only)
+  separation_access ENUM('none','view','edit') NOT NULL DEFAULT 'none', -- separation records and documents (same roles)
   is_active        TINYINT(1)   NOT NULL DEFAULT 1,
   session_version  INT UNSIGNED NOT NULL DEFAULT 1,
   last_login_at    DATETIME NULL,
